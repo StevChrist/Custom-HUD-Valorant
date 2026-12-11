@@ -157,15 +157,28 @@ export function InGameBroadcastBanner({
     );
 
     return (
-      <div className="absolute top-[156px] inset-x-0 z-40 flex justify-center pointer-events-none">
+      <div className="absolute inset-0 z-40 pointer-events-none">
+        {/* Full-screen subtle gray dimming wash so the centered TIMEOUT slab stands out */}
         <div
-          key={`banner-to-${rendered.triggeredAt}`}
-          className={`relative w-[780px] ${
-            isAnimatingOut
-              ? "animate-broadcast-banner-out"
-              : "animate-broadcast-banner-in"
+          key={`banner-to-bg-${rendered.triggeredAt}`}
+          className={`absolute inset-0 ${
+            isAnimatingOut ? "animate-hud-exit" : "animate-after-backdrop"
           }`}
-        >
+          style={{
+            background:
+              "radial-gradient(ellipse at 50% 24%, rgba(39, 39, 46, 0.28) 0%, rgba(24, 24, 29, 0.46) 56%, rgba(18, 18, 22, 0.56) 100%)",
+          }}
+        />
+
+        <div className="relative z-10 mt-[156px] w-full flex justify-center">
+          <div
+            key={`banner-to-${rendered.triggeredAt}`}
+            className={`relative w-[780px] ${
+              isAnimatingOut
+                ? "animate-broadcast-banner-out"
+                : "animate-broadcast-banner-in"
+            }`}
+          >
           {/* Main Chamfered Tactical Frame */}
           <div
             className="relative flex items-stretch overflow-hidden border border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.78)]"
@@ -281,6 +294,7 @@ export function InGameBroadcastBanner({
               }}
             />
           </div>
+        </div>
         </div>
       </div>
     );
