@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { getOverlayState, updateOverlayState } from "@/lib/store";
-import { saveMatchResult } from "@/lib/db";
+import { logActivity, saveMatchResult } from "@/lib/db";
 import { getValorantCatalog } from "@/lib/valorant";
+import { getLiveRemainingSeconds } from "@/lib/timer";
+import { getClientIp } from "@/lib/request-meta";
 import {
   clampValorantScores,
   isValorantMatchDecided,
@@ -705,6 +707,24 @@ export async function POST(request: Request) {
             }
           : current.afterMatchSnapshot;
 
+      const spikeDur = current.inGame.spikeDurationSeconds ?? 45;
+      const buyDur = current.inGame.buyDurationSeconds ?? 30;
+      const combatDur = current.inGame.combatDurationSeconds ?? 100;
+      const nextPreSpikeSnapshot = spikeJustPlanted
+        ? {
+            phase: current.inGame.phase,
+            durationSeconds: current.inGame.roundTimer.durationSeconds,
+            remainingSeconds: Math.max(
+              0,
+              Math.round(getLiveRemainingSeconds(current.inGame.roundTimer))
+            ),
+            running: current.inGame.roundTimer.running,
+            displayFormat: current.inGame.roundTimer.displayFormat,
+          }
+        : nextPhase === "buy"
+          ? null
+          : current.inGame.preSpikeSnapshot ?? null;
+
       return {
         ...current,
         afterMatchSnapshot: nextAfterMatchSnapshot,
@@ -724,14 +744,15 @@ export async function POST(request: Request) {
           ...current.inGame,
           phase: nextPhase,
           showTabOverview: nextShowTabOverview,
+          preSpikeSnapshot: nextPreSpikeSnapshot,
           roundNumber: nextRoundNumber,
           roundHistory: nextRoundHistory,
           activeBanner: nextActiveBanner,
           roundTimer: spikeJustPlanted
             ? {
                 ...current.inGame.roundTimer,
-                durationSeconds: 45,
-                remainingSeconds: 45,
+                durationSeconds: spikeDur,
+                remainingSeconds: spikeDur,
                 running: true,
                 startedAt: Date.now(),
                 displayFormat: "seconds",
@@ -744,8 +765,8 @@ export async function POST(request: Request) {
                     typeof body.roundTimerDuration === "number"
                       ? Math.max(1, Math.trunc(body.roundTimerDuration))
                       : nextPhase === "buy"
-                        ? Math.max(30, Math.trunc(body.roundTimerSeconds))
-                        : Math.max(100, Math.trunc(body.roundTimerSeconds)),
+                        ? Math.max(buyDur, Math.trunc(body.roundTimerSeconds))
+                        : Math.max(combatDur, Math.trunc(body.roundTimerSeconds)),
                   remainingSeconds: Math.max(0, Math.trunc(body.roundTimerSeconds)),
                   running: !body.timerPaused && body.roundTimerSeconds > 0,
                   startedAt:
@@ -803,6 +824,17 @@ export async function POST(request: Request) {
     );
   } catch (err) {
     console.error("[api/ingame/telemetry] Failed:", err);
+    try {
+      logActivity({
+        actor: "vision-ocr",
+        category: "ERROR",
+        action: "Vision OCR telemetry error",
+        details: err instanceof Error ? err.message : String(err),
+        ip: getClientIp(request),
+      });
+    } catch {
+      // Ignore secondary logging failure
+    }
     return NextResponse.json(
       { error: "Invalid telemetry payload" },
       { status: 400 }

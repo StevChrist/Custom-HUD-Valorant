@@ -71,6 +71,17 @@ export function InGameEditor({
   const { inGame, leftTeam, rightTeam, theme } = state;
   const [winType, setWinType] = useState<RoundWinType>("elim");
   const [editingRound, setEditingRound] = useState<number | null>(null);
+  const [editingClock, setEditingClock] = useState(false);
+  const [clockInput, setClockInput] = useState("");
+  const [buyDurInput, setBuyDurInput] = useState(
+    String(state.inGame.buyDurationSeconds ?? 30)
+  );
+  const [combatDurInput, setCombatDurInput] = useState(
+    String(state.inGame.combatDurationSeconds ?? 100)
+  );
+  const [spikeDurInput, setSpikeDurInput] = useState(
+    String(state.inGame.spikeDurationSeconds ?? 45)
+  );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [liveRemaining, setLiveRemaining] = useState<number>(() =>
     getLiveRemainingSeconds(inGame.roundTimer)
@@ -178,8 +189,83 @@ export function InGameEditor({
     }
   };
 
+  const parseClockInputToSeconds = (raw: string): number | null => {
+    const cleaned = raw.trim();
+    if (!cleaned) return null;
+    if (cleaned.includes(":")) {
+      const [mStr, sStr] = cleaned.split(":");
+      const mins = parseInt(mStr || "0", 10);
+      const secs = parseInt(sStr || "0", 10);
+      if (Number.isNaN(mins) || Number.isNaN(secs) || mins < 0 || secs < 0) {
+        return null;
+      }
+      return Math.max(0, Math.min(600, mins * 60 + secs));
+    }
+    const sec = parseInt(cleaned, 10);
+    if (Number.isNaN(sec) || sec < 0) return null;
+    return Math.max(0, Math.min(600, sec));
+  };
+
+  const openClockEditor = () => {
+    const nextOpen = !editingClock;
+    setEditingClock(nextOpen);
+    if (nextOpen) {
+      setClockInput(
+        formatBroadcastTimer(liveRemaining, inGame.roundTimer.displayFormat)
+      );
+      setBuyDurInput(String(inGame.buyDurationSeconds ?? 30));
+      setCombatDurInput(String(inGame.combatDurationSeconds ?? 100));
+      setSpikeDurInput(String(inGame.spikeDurationSeconds ?? 45));
+    }
+  };
+
+  const handleApplyClockAndDurations = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const nextBuy = Math.max(
+      5,
+      Math.min(300, parseInt(buyDurInput, 10) || (inGame.buyDurationSeconds ?? 30))
+    );
+    const nextCombat = Math.max(
+      10,
+      Math.min(600, parseInt(combatDurInput, 10) || (inGame.combatDurationSeconds ?? 100))
+    );
+    const nextSpike = Math.max(
+      10,
+      Math.min(120, parseInt(spikeDurInput, 10) || (inGame.spikeDurationSeconds ?? 45))
+    );
+    const parsedLive = parseClockInputToSeconds(clockInput);
+    const phaseDefaultDur =
+      inGame.phase === "buy"
+        ? nextBuy
+        : inGame.phase === "spike"
+          ? nextSpike
+          : nextCombat;
+    const targetRem = parsedLive ?? Math.round(liveRemaining);
+    const targetDur = Math.max(phaseDefaultDur, targetRem);
+
+    updateInGame((curr) => ({
+      ...curr,
+      buyDurationSeconds: nextBuy,
+      combatDurationSeconds: nextCombat,
+      spikeDurationSeconds: nextSpike,
+      roundTimer: {
+        ...curr.roundTimer,
+        durationSeconds: targetDur,
+        remainingSeconds: targetRem,
+        startedAt: curr.roundTimer.running ? Date.now() : null,
+      },
+    }));
+    setEditingClock(false);
+  };
+
   const handleTimerReset = (seconds?: number) => {
-    const dur = seconds ?? inGame.roundTimer.durationSeconds;
+    const phaseDur =
+      inGame.phase === "buy"
+        ? (inGame.buyDurationSeconds ?? 30)
+        : inGame.phase === "spike"
+          ? (inGame.spikeDurationSeconds ?? 45)
+          : (inGame.combatDurationSeconds ?? 100);
+    const dur = seconds ?? phaseDur;
     updateInGame((curr) => ({
       ...curr,
       roundTimer: {
@@ -839,12 +925,30 @@ export function InGameEditor({
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 bg-[#0c0c0f] border border-zinc-800 rounded-lg px-2.5 py-1">
               <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span className="font-numeral font-extrabold text-sm text-white min-w-[46px] text-center">
+              <button
+                type="button"
+                onClick={openClockEditor}
+                className="font-numeral font-extrabold text-sm text-white hover:text-zinc-200 min-w-[46px] text-center transition-colors"
+                title="Click to edit live timer & Buy/Round/Spike durations (Auto-OCR synced to Valorant)"
+              >
                 {formatBroadcastTimer(
                   liveRemaining,
                   inGame.roundTimer.displayFormat
                 )}
-              </span>
+              </button>
+              <button
+                type="button"
+                onClick={openClockEditor}
+                className={`p-0.5 transition-colors ${
+                  editingClock
+                    ? "text-white"
+                    : "text-zinc-500 hover:text-white"
+                }`}
+                title="Edit Timer & Phase Durations"
+                aria-label="Edit Timer & Phase Durations"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
               <button
                 type="button"
                 onClick={handleTimerToggle}
@@ -886,6 +990,92 @@ export function InGameEditor({
             </button>
           </div>
         </div>
+
+        {/* Inline Editable Live Clock & Phase Durations (Auto-OCR Primary + Manual Override) */}
+        {editingClock && (
+          <form
+            onSubmit={handleApplyClockAndDurations}
+            className="pt-2.5 border-t border-zinc-800/80 flex flex-wrap items-end justify-between gap-2.5 text-xs"
+          >
+            <div className="flex flex-wrap items-end gap-2.5">
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Live Clock (MM:SS)
+                </span>
+                <input
+                  type="text"
+                  value={clockInput}
+                  onChange={(e) => setClockInput(e.target.value)}
+                  placeholder="01:40"
+                  className="w-24 px-2.5 py-1.5 rounded-lg bg-[#0c0c0f] border border-zinc-700 focus:border-white font-mono text-xs text-white focus:outline-none"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Buy (sec)
+                </span>
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={buyDurInput}
+                  onChange={(e) => setBuyDurInput(e.target.value)}
+                  className="w-20 px-2.5 py-1.5 rounded-lg bg-[#0c0c0f] border border-zinc-700 focus:border-white font-mono text-xs text-white focus:outline-none"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Round (sec)
+                </span>
+                <input
+                  type="number"
+                  min={10}
+                  max={600}
+                  value={combatDurInput}
+                  onChange={(e) => setCombatDurInput(e.target.value)}
+                  className="w-20 px-2.5 py-1.5 rounded-lg bg-[#0c0c0f] border border-zinc-700 focus:border-white font-mono text-xs text-white focus:outline-none"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Spike (sec)
+                </span>
+                <input
+                  type="number"
+                  min={10}
+                  max={120}
+                  value={spikeDurInput}
+                  onChange={(e) => setSpikeDurInput(e.target.value)}
+                  className="w-20 px-2.5 py-1.5 rounded-lg bg-[#0c0c0f] border border-zinc-700 focus:border-white font-mono text-xs text-white focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] text-zinc-500 hidden sm:inline mr-1">
+                Auto-synced directly from Valorant OCR when running
+              </span>
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 font-broadcast font-bold uppercase text-[11px] tracking-wider flex items-center gap-1 transition-colors"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Apply
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingClock(false)}
+                className="p-1.5 rounded-lg bg-[#16161b] border border-zinc-800 hover:border-zinc-500 text-zinc-400 hover:text-white transition-colors"
+                aria-label="Close timer editor"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* 1B. Live Broadcast Graphic Triggers (Tactical Timeout 2×, ACE, Round Win) */}

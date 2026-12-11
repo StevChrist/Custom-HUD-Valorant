@@ -255,14 +255,15 @@ export function applySyncedRoundWin(
       roundHistory: nextHistory,
       lastManualWinAt: now,
       lastManualWinTotal: wonRoundNumber,
+      preSpikeSnapshot: null,
       ...(transitionToBuy
         ? {
             phase: "buy" as const,
             showTabOverview: true,
             roundTimer: {
               ...inGame.roundTimer,
-              durationSeconds: 30,
-              remainingSeconds: 30,
+              durationSeconds: inGame.buyDurationSeconds ?? 30,
+              remainingSeconds: inGame.buyDurationSeconds ?? 30,
               running: true,
               startedAt: now,
               displayFormat: "mmss" as const,

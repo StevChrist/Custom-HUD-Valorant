@@ -130,6 +130,10 @@ export const DEFAULT_INGAME: InGameHudState = {
   showRoundHistory: true,
   autoFinalizeMatch: true,
   spectatedPlayerId: "L1",
+  buyDurationSeconds: 30,
+  combatDurationSeconds: 100,
+  spikeDurationSeconds: 45,
+  preSpikeSnapshot: null,
   roundTimer: { ...DEFAULT_ROUND_TIMER },
   roundHistory: [
     { roundNumber: 1, winner: "left", winType: "defused" },

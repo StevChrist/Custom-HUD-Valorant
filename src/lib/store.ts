@@ -28,10 +28,18 @@ const DATA_DIR = path.join(process.cwd(), "data");
 const STATE_FILE = path.join(DATA_DIR, "overlay-state.json");
 
 type Listener = (state: OverlayState) => void;
+export type StreamClientRole = "overlay" | "control";
+export interface PresenceSnapshot {
+  obsClients: number;
+  totalClients: number;
+}
+type PresenceListener = (presence: PresenceSnapshot) => void;
 
 interface OverlayStoreBus {
   state: OverlayState;
   listeners: Set<Listener>;
+  overlayListeners: Set<Listener>;
+  presenceListeners: Set<PresenceListener>;
 }
 
 const globalForStore = globalThis as unknown as {
@@ -215,6 +223,22 @@ function sanitizeInGame(raw: Partial<InGameHudState> | undefined): InGameHudStat
     rightTimeoutsRemaining: Number.isFinite(raw.rightTimeoutsRemaining)
       ? Math.max(0, Math.min(2, Math.trunc(raw.rightTimeoutsRemaining!)))
       : 2,
+    buyDurationSeconds:
+      typeof raw.buyDurationSeconds === "number" &&
+      Number.isFinite(raw.buyDurationSeconds)
+        ? Math.max(5, Math.min(300, Math.trunc(raw.buyDurationSeconds)))
+        : 30,
+    combatDurationSeconds:
+      typeof raw.combatDurationSeconds === "number" &&
+      Number.isFinite(raw.combatDurationSeconds)
+        ? Math.max(10, Math.min(600, Math.trunc(raw.combatDurationSeconds)))
+        : 100,
+    spikeDurationSeconds:
+      typeof raw.spikeDurationSeconds === "number" &&
+      Number.isFinite(raw.spikeDurationSeconds)
+        ? Math.max(10, Math.min(120, Math.trunc(raw.spikeDurationSeconds)))
+        : 45,
+    preSpikeSnapshot: raw.preSpikeSnapshot ?? null,
     activeBanner: sanitizeBanner(raw.activeBanner),
   };
 }
@@ -388,9 +412,28 @@ function getBus(): OverlayStoreBus {
     globalForStore.__valorantOverlayBus = {
       state: loadInitialState(),
       listeners: new Set<Listener>(),
+      overlayListeners: new Set<Listener>(),
+      presenceListeners: new Set<PresenceListener>(),
     };
   }
-  return globalForStore.__valorantOverlayBus;
+  const bus = globalForStore.__valorantOverlayBus;
+  if (!bus.overlayListeners) bus.overlayListeners = new Set<Listener>();
+  if (!bus.presenceListeners) bus.presenceListeners = new Set<PresenceListener>();
+  return bus;
+}
+
+function broadcastPresence(bus: OverlayStoreBus): void {
+  const snapshot: PresenceSnapshot = {
+    obsClients: bus.overlayListeners.size,
+    totalClients: bus.listeners.size,
+  };
+  for (const fn of bus.presenceListeners) {
+    try {
+      fn(snapshot);
+    } catch {
+      bus.presenceListeners.delete(fn);
+    }
+  }
 }
 
 export function getOverlayState(): OverlayState {
@@ -441,11 +484,38 @@ export function updateOverlayState(
   return nextState;
 }
 
-export function subscribeOverlayState(listener: Listener): () => void {
+export function subscribeOverlayState(
+  listener: Listener,
+  role: StreamClientRole = "control"
+): () => void {
   const bus = getBus();
   bus.listeners.add(listener);
+  if (role === "overlay") {
+    bus.overlayListeners.add(listener);
+  }
+  broadcastPresence(bus);
   return () => {
     bus.listeners.delete(listener);
+    if (role === "overlay") {
+      bus.overlayListeners.delete(listener);
+    }
+    broadcastPresence(bus);
+  };
+}
+
+export function subscribePresence(listener: PresenceListener): () => void {
+  const bus = getBus();
+  bus.presenceListeners.add(listener);
+  return () => {
+    bus.presenceListeners.delete(listener);
+  };
+}
+
+export function getPresenceSnapshot(): PresenceSnapshot {
+  const bus = getBus();
+  return {
+    obsClients: bus.overlayListeners.size,
+    totalClients: bus.listeners.size,
   };
 }
 

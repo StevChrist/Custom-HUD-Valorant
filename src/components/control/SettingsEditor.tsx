@@ -640,7 +640,13 @@ export function SettingsEditor({
                         {formatTs(log.createdAt)}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <span className="px-1.5 py-0.5 rounded bg-zinc-800/90 border border-zinc-700 font-broadcast font-bold text-[10px] text-zinc-200 uppercase">
+                        <span
+                          className={`px-1.5 py-0.5 rounded border font-broadcast font-bold text-[10px] uppercase ${
+                            log.category === "ERROR"
+                              ? "bg-rose-950/70 border-rose-500/60 text-rose-300"
+                              : "bg-zinc-800/90 border-zinc-700 text-zinc-200"
+                          }`}
+                        >
                           {log.category}
                         </span>
                       </td>

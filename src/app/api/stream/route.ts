@@ -1,13 +1,42 @@
-import { getOverlayState, subscribeOverlayState } from "@/lib/store";
+import {
+  getOverlayState,
+  getPresenceSnapshot,
+  subscribeOverlayState,
+  subscribePresence,
+  type StreamClientRole,
+} from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   const encoder = new TextEncoder();
+  const url = new URL(request.url);
+  const roleParam = url.searchParams.get("role");
+  const referer = request.headers.get("referer") || "";
+  const role: StreamClientRole =
+    roleParam === "overlay" || referer.includes("/overlay/")
+      ? "overlay"
+      : "control";
 
-  let unsubscribe: (() => void) | null = null;
+  let unsubscribeState: (() => void) | null = null;
+  let unsubscribePresence: (() => void) | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+  const cleanup = () => {
+    if (unsubscribePresence) {
+      unsubscribePresence();
+      unsubscribePresence = null;
+    }
+    if (unsubscribeState) {
+      unsubscribeState();
+      unsubscribeState = null;
+    }
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+  };
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -22,21 +51,26 @@ export async function GET(request: Request) {
 
       sendEvent("state", getOverlayState());
 
-      unsubscribe = subscribeOverlayState((nextState) => {
-        sendEvent("state", nextState);
+      unsubscribePresence = subscribePresence((presence) => {
+        sendEvent("presence", presence);
       });
+
+      unsubscribeState = subscribeOverlayState((nextState) => {
+        sendEvent("state", nextState);
+      }, role);
+
+      sendEvent("presence", getPresenceSnapshot());
 
       heartbeat = setInterval(() => {
         try {
           controller.enqueue(encoder.encode(": ping\n\n"));
         } catch {
-          if (heartbeat) clearInterval(heartbeat);
+          cleanup();
         }
       }, 15000);
 
       request.signal.addEventListener("abort", () => {
-        if (unsubscribe) unsubscribe();
-        if (heartbeat) clearInterval(heartbeat);
+        cleanup();
         try {
           controller.close();
         } catch {
@@ -45,8 +79,7 @@ export async function GET(request: Request) {
       });
     },
     cancel() {
-      if (unsubscribe) unsubscribe();
-      if (heartbeat) clearInterval(heartbeat);
+      cleanup();
     },
   });
 

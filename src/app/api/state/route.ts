@@ -91,6 +91,17 @@ export async function PUT(request: Request) {
     );
   } catch (err) {
     console.error("[api/state] PUT failed:", err);
+    try {
+      logActivity({
+        actor: "system",
+        category: "ERROR",
+        action: "State update failed (PUT /api/state)",
+        details: err instanceof Error ? err.message : String(err),
+        ip: getClientIp(request),
+      });
+    } catch {
+      // Ignore secondary logging failure
+    }
     return NextResponse.json(
       { error: "Invalid state payload" },
       { status: 400 }

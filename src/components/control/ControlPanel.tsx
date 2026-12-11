@@ -19,13 +19,10 @@ import {
   Minus,
   Monitor,
   Plus,
-  Radio,
   Settings,
   Shield,
   Smartphone,
   Sparkles,
-  Swords,
-  Table2,
   Trophy,
   Users,
 } from "lucide-react";
@@ -36,6 +33,7 @@ import type {
   TeamState,
 } from "@/types/overlay";
 import { getActivePlayers, getSeriesTargetWins } from "@/lib/stats";
+import { getLiveRemainingSeconds } from "@/lib/timer";
 import {
   canIncrementTeamScore,
   getMatchScoreStatus,
@@ -147,6 +145,7 @@ export function ControlPanel() {
     mapsById,
     weaponsById,
     connected,
+    obsClients,
     error,
     refreshCatalog,
   } = useOverlayStream();
@@ -161,7 +160,7 @@ export function ControlPanel() {
   );
   const [origin, setOrigin] = useState("http://localhost:3080");
   const [copiedMaster, setCopiedMaster] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [username, setUsername] = useState<string>("admin");
   const [loggingOut, setLoggingOut] = useState(false);
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
@@ -209,7 +208,6 @@ export function ControlPanel() {
 
   const commitState = useCallback(
     async (next: OverlayState) => {
-      setSaving(true);
       try {
         const res = await fetch("/api/state", {
           method: "PUT",
@@ -218,11 +216,36 @@ export function ControlPanel() {
         });
         if (res.status === 401) {
           router.replace("/login");
+          return;
         }
+        if (!res.ok) {
+          const msg = `Save failed (HTTP ${res.status})`;
+          setSaveError(msg);
+          fetch("/api/logs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              category: "ERROR",
+              action: "Control Panel Save Failed",
+              details: msg,
+            }),
+          }).catch(() => {});
+          return;
+        }
+        setSaveError(null);
       } catch (err) {
         console.error("[ControlPanel] Failed to push overlay state:", err);
-      } finally {
-        setSaving(false);
+        const msg = err instanceof Error ? err.message : "Network error saving state";
+        setSaveError(msg);
+        fetch("/api/logs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            category: "ERROR",
+            action: "Control Panel Save Network Error",
+            details: msg,
+          }),
+        }).catch(() => {});
       }
     },
     [router]
@@ -454,24 +477,71 @@ export function ControlPanel() {
     });
   };
 
-  const handleQuickPhase = (phase: InGamePhase) => {
+  /**
+   * 2-Click Spike Toggle (Manual Fallback When OCR Misses):
+   * - 1st click: snapshots current live phase & exact remaining clock, starts Spike countdown (default 45s).
+   * - 2nd click (accidental press): cancels Spike and restores exact previous phase & clock!
+   */
+  const handleToggleSpike = () => {
     if (!state) return;
-    const dur = phase === "buy" ? 30 : phase === "spike" ? 45 : 100;
+    const now = Date.now();
+    const { inGame } = state;
+    const combatDur = inGame.combatDurationSeconds ?? 100;
+    const spikeDur = inGame.spikeDurationSeconds ?? 45;
+
+    if (inGame.phase === "spike") {
+      const snap = inGame.preSpikeSnapshot;
+      const restorePhase: InGamePhase =
+        snap?.phase && snap.phase !== "spike" ? snap.phase : "combat";
+      const restoreDur = snap?.durationSeconds ?? combatDur;
+      const restoreRem = snap?.remainingSeconds ?? combatDur;
+      const restoreRunning = snap?.running ?? true;
+      const restoreFmt = snap?.displayFormat ?? "mmss";
+
+      commitState({
+        ...state,
+        inGame: {
+          ...inGame,
+          phase: restorePhase,
+          showTabOverview: restorePhase === "buy",
+          preSpikeSnapshot: null,
+          roundTimer: {
+            ...inGame.roundTimer,
+            durationSeconds: restoreDur,
+            remainingSeconds: restoreRem,
+            running: restoreRunning,
+            startedAt: restoreRunning ? now : null,
+            displayFormat: restoreFmt,
+          },
+        },
+      });
+      return;
+    }
+
+    const liveRemaining = Math.max(
+      0,
+      Math.round(getLiveRemainingSeconds(inGame.roundTimer, now))
+    );
     commitState({
       ...state,
       inGame: {
-        ...state.inGame,
-        phase,
-        showTabOverview: phase === "buy",
-        // Broadcast Banners only appear on In-Game Live (clear when entering Buy Phase)
-        activeBanner: phase === "buy" ? null : state.inGame.activeBanner,
+        ...inGame,
+        phase: "spike",
+        showTabOverview: false,
+        preSpikeSnapshot: {
+          phase: inGame.phase,
+          durationSeconds: inGame.roundTimer.durationSeconds,
+          remainingSeconds: liveRemaining,
+          running: inGame.roundTimer.running,
+          displayFormat: inGame.roundTimer.displayFormat,
+        },
         roundTimer: {
-          ...state.inGame.roundTimer,
-          durationSeconds: dur,
-          remainingSeconds: dur,
+          ...inGame.roundTimer,
+          durationSeconds: spikeDur,
+          remainingSeconds: spikeDur,
           running: true,
-          startedAt: Date.now(),
-          displayFormat: phase === "spike" ? "seconds" : "mmss",
+          startedAt: now,
+          displayFormat: "seconds",
         },
       },
     });
@@ -533,7 +603,10 @@ export function ControlPanel() {
     if (sceneId === "in-game-buy" || sceneId === "in-game-live") {
       const targetPhase: InGamePhase =
         sceneId === "in-game-buy" ? "buy" : "combat";
-      const dur = targetPhase === "buy" ? 30 : 100;
+      const dur =
+        targetPhase === "buy"
+          ? (state.inGame.buyDurationSeconds ?? 30)
+          : (state.inGame.combatDurationSeconds ?? 100);
       const switchingWithinInGame = activeSource === "inGame" && !forceReplay;
 
       commitState({
@@ -542,6 +615,7 @@ export function ControlPanel() {
           ...state.inGame,
           phase: targetPhase,
           showTabOverview: targetPhase === "buy",
+          preSpikeSnapshot: targetPhase === "buy" ? null : state.inGame.preSpikeSnapshot,
           // Broadcast Banners are strictly restricted to In-Game Live
           activeBanner:
             targetPhase === "buy" ? null : state.inGame.activeBanner,
@@ -620,6 +694,29 @@ export function ControlPanel() {
     Boolean(state?.inGame.visionConnectedAt) &&
     nowTs - (state?.inGame.visionConnectedAt ?? 0) < 12000;
 
+  // 3-State Minimalist Status Dot:
+  // - Red: disconnected from VPS or error occurred (logged in Settings -> Activity Log)
+  // - Green: connected to VPS AND actively connected to OBS Browser Source or Vision OCR
+  // - Gray: connected to VPS, standby / idle (OBS & OCR not connected yet)
+  const activeErrorMsg = error || saveError;
+  const statusDotMode: "error" | "active" | "idle" =
+    !connected || Boolean(activeErrorMsg)
+      ? "error"
+      : obsClients > 0 || isVisionOnline
+        ? "active"
+        : "idle";
+  const statusDotTitle =
+    statusDotMode === "error"
+      ? `Error: ${activeErrorMsg || "Disconnected from server"} — Click to open Activity Log`
+      : statusDotMode === "active"
+        ? `Connected: VPS + ${[
+            obsClients > 0 ? `OBS (${obsClients})` : null,
+            isVisionOnline ? "Vision OCR" : null,
+          ]
+            .filter(Boolean)
+            .join(" & ")}`
+        : "Standby: Connected to VPS (OBS & OCR idle)";
+
   const canIncLeft = state
     ? canIncrementTeamScore(
         "left",
@@ -648,29 +745,29 @@ export function ControlPanel() {
          ============================================================ */}
       <header className="sticky top-0 z-40 border-b border-zinc-800/90 bg-[#0c0c0f]/95 backdrop-blur-md">
         <div className="max-w-[1680px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-3">
-          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <h1 className="font-broadcast font-bold text-sm sm:text-lg uppercase tracking-[0.08em] text-white leading-none whitespace-nowrap">
-              VALORANT <span className="text-zinc-400">OBS SUITE</span>
+              CUSTOM <span className="text-zinc-400">HUD</span>
             </h1>
 
-            <div
-              className={`px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-all ${
-                connected
-                  ? "bg-gradient-to-b from-[#063321] to-[#042115] border-2 border-emerald-500 text-emerald-300 shadow-[0_0_20px_rgba(16,185,129,0.22)]"
-                  : "bg-amber-950/60 border border-amber-500/60 text-amber-300"
-              }`}
+            <button
+              type="button"
+              onClick={() => openSettingsModal("activity")}
+              className="p-1.5 rounded-full hover:bg-white/[0.06] transition-colors flex items-center justify-center shrink-0"
+              title={statusDotTitle}
+              aria-label={statusDotTitle}
+              data-status-dot={statusDotMode}
             >
-              <Radio
-                className={`w-3.5 h-3.5 ${connected ? "animate-pulse" : ""}`}
+              <span
+                className={`w-2.5 h-2.5 rounded-full transition-all ${
+                  statusDotMode === "error"
+                    ? "bg-rose-500 animate-pulse shadow-[0_0_10px_rgba(244,63,94,0.9)]"
+                    : statusDotMode === "active"
+                      ? "bg-emerald-400 animate-pulse shadow-[0_0_10px_rgba(52,211,153,0.9)]"
+                      : "bg-zinc-500"
+                }`}
               />
-              <span className="hidden sm:inline">
-                {connected
-                  ? saving
-                    ? "Syncing..."
-                    : "OBS Live"
-                  : "Reconnecting..."}
-              </span>
-            </div>
+            </button>
           </div>
 
           {/* Desktop 6-Page Workflow Tabs (Unified Pure White Active Pill — Zero Rainbow!) */}
@@ -703,7 +800,7 @@ export function ControlPanel() {
           </nav>
 
           {/* Right Utilities */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <Link
               href="/hud"
               className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-[#141418] border border-zinc-800 hover:border-zinc-500 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5 transition-colors"
@@ -712,6 +809,24 @@ export function ControlPanel() {
               <Smartphone className="w-3.5 h-3.5 text-zinc-300" />
               <span className="hidden sm:inline">HUD Deck</span>
             </Link>
+
+            <a
+              href="https://github.com/StevChrist/Custom-HUD-Valorant"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="p-1.5 rounded-lg bg-[#141418] border border-zinc-800 hover:border-zinc-500 text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
+              title="Open GitHub Repository"
+              aria-label="Open GitHub Repository"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                className="w-4 h-4"
+                aria-hidden="true"
+              >
+                <path d="M12 0.297C5.37 0.297 0 5.67 0 12.297c0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+              </svg>
+            </a>
 
             <div className="hidden xl:flex items-center gap-1.5 text-[11px] text-zinc-400 px-1.5">
               <KeyRound className="w-3.5 h-3.5 text-zinc-400" />
@@ -951,46 +1066,26 @@ export function ControlPanel() {
               </div>
             </div>
 
-            {/* RIGHT WING: Live Phase Controls */}
+            {/* RIGHT WING: Manual Spike Failsafe Toggle (2nd click cancels & restores previous clock) */}
             <div className="order-3 flex items-center gap-1 xl:justify-end">
               <button
                 type="button"
-                onClick={() => handleQuickPhase("buy")}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-broadcast font-bold uppercase flex items-center gap-1 transition-colors border ${
-                  state.inGame.phase === "buy"
-                    ? "bg-white border-white text-zinc-950"
-                    : "bg-[#111114] border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-600"
-                }`}
-                title="Buy Phase / TAB Overview (Auto-OCR synced — click to override)"
-              >
-                <Table2 className="w-3.5 h-3.5" />
-                <span>Buy</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickPhase("combat")}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-broadcast font-bold uppercase flex items-center gap-1 transition-colors border ${
-                  state.inGame.phase === "combat"
-                    ? "bg-white border-white text-zinc-950"
-                    : "bg-[#111114] border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-600"
-                }`}
-                title="Live Combat Sidebars (Auto-OCR synced — click to override)"
-              >
-                <Swords className="w-3.5 h-3.5" />
-                <span>Live</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickPhase("spike")}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-broadcast font-bold uppercase flex items-center gap-1 transition-colors border ${
+                onClick={handleToggleSpike}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-broadcast font-bold uppercase flex items-center gap-1.5 transition-colors border ${
                   state.inGame.phase === "spike"
-                    ? "bg-rose-600 border-rose-500 text-white shadow-[0_0_14px_rgba(225,29,72,0.4)]"
-                    : "bg-[#161214] border-rose-500/35 text-rose-300 hover:border-rose-400"
+                    ? "bg-rose-600 border-rose-400 text-white shadow-[0_0_16px_rgba(225,29,72,0.45)]"
+                    : "bg-[#161214] border-rose-500/35 text-rose-300 hover:border-rose-400 hover:text-white"
                 }`}
-                title="Spike Planted 45s (Auto-OCR synced — click to override)"
+                title={
+                  state.inGame.phase === "spike"
+                    ? "Spike Planted — Click again to cancel & restore previous round clock"
+                    : `Manual Spike Plant (${state.inGame.spikeDurationSeconds ?? 45}s) — Auto-OCR primary, click twice to cancel`
+                }
               >
                 <Bomb className="w-3.5 h-3.5" />
-                <span>Spike</span>
+                <span>
+                  {state.inGame.phase === "spike" ? "Spike • Cancel" : "Spike"}
+                </span>
               </button>
             </div>
           </div>

@@ -16,6 +16,7 @@ interface UseOverlayStreamResult {
   mapsById: Map<string, ValorantMap>;
   weaponsById: Map<string, ValorantWeapon>;
   connected: boolean;
+  obsClients: number;
   error: string | null;
   refreshCatalog: () => Promise<void>;
 }
@@ -24,8 +25,26 @@ export function useOverlayStream(): UseOverlayStreamResult {
   const [state, setState] = useState<OverlayState | null>(null);
   const [catalog, setCatalog] = useState<ValorantCatalog | null>(null);
   const [connected, setConnected] = useState(false);
+  const [obsClients, setObsClients] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const lastRevisionRef = useRef<number>(-1);
+  const hadConnectedRef = useRef<boolean>(false);
+  const lastLoggedErrorRef = useRef<string>("");
+
+  const reportClientError = useCallback((action: string, details: string) => {
+    if (typeof window === "undefined") return;
+    if (window.location.pathname.startsWith("/overlay/")) return;
+    const sig = `${action}:${details}`;
+    if (lastLoggedErrorRef.current === sig) return;
+    lastLoggedErrorRef.current = sig;
+    fetch("/api/logs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ category: "ERROR", action, details }),
+    }).catch(() => {
+      // Server unreachable; ignore secondary log error
+    });
+  }, []);
 
   const getKeyQuery = useCallback(() => {
     if (typeof window === "undefined") return "";
@@ -45,10 +64,12 @@ export function useOverlayStream(): UseOverlayStreamResult {
         setCatalog(data);
       } catch (err) {
         console.error("[useOverlayStream] Catalog load failed:", err);
-        setError("Failed to load agents, maps, and weapons from Valorant API.");
+        const msg = "Failed to load agents, maps, and weapons from Valorant API.";
+        setError(msg);
+        reportClientError("Valorant Catalog Error", String(err));
       }
     },
-    [getKeyQuery]
+    [getKeyQuery, reportClientError]
   );
 
   useEffect(() => {
@@ -73,9 +94,18 @@ export function useOverlayStream(): UseOverlayStreamResult {
 
     const connect = () => {
       if (disposed) return;
-      eventSource = new EventSource(`/api/stream${keyQuery}`);
+      const isOverlayRoute =
+        typeof window !== "undefined" &&
+        window.location.pathname.startsWith("/overlay/");
+      const rolePart = isOverlayRoute ? "role=overlay" : "role=control";
+      const streamUrl = keyQuery
+        ? `/api/stream${keyQuery}&${rolePart}`
+        : `/api/stream?${rolePart}`;
+      eventSource = new EventSource(streamUrl);
 
       eventSource.onopen = () => {
+        hadConnectedRef.current = true;
+        lastLoggedErrorRef.current = "";
         setConnected(true);
         setError(null);
       };
@@ -89,11 +119,32 @@ export function useOverlayStream(): UseOverlayStreamResult {
           }
         } catch (err) {
           console.error("[useOverlayStream] Failed to parse state event:", err);
+          reportClientError("SSE State Parse Error", String(err));
+        }
+      });
+
+      eventSource.addEventListener("presence", (evt) => {
+        try {
+          const data = JSON.parse((evt as MessageEvent).data) as {
+            obsClients?: number;
+          };
+          if (typeof data.obsClients === "number") {
+            setObsClients(data.obsClients);
+          }
+        } catch {
+          // Ignore malformed presence frame
         }
       });
 
       eventSource.onerror = () => {
         setConnected(false);
+        if (hadConnectedRef.current) {
+          setError("Lost live SSE connection to server — retrying...");
+          reportClientError(
+            "SSE Connection Lost",
+            `EventSource disconnected on ${window.location.pathname}`
+          );
+        }
         eventSource?.close();
         if (!disposed) {
           reconnectTimer = setTimeout(connect, 2000);
@@ -108,7 +159,7 @@ export function useOverlayStream(): UseOverlayStreamResult {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       eventSource?.close();
     };
-  }, [getKeyQuery, loadCatalog]);
+  }, [getKeyQuery, loadCatalog, reportClientError]);
 
   const agentsById = useMemo(() => {
     const map = new Map<string, ValorantAgent>();
@@ -145,6 +196,7 @@ export function useOverlayStream(): UseOverlayStreamResult {
     mapsById,
     weaponsById,
     connected,
+    obsClients,
     error,
     refreshCatalog,
   };

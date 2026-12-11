@@ -23,9 +23,9 @@ const oxanium = Oxanium({
 });
 
 export const metadata: Metadata = {
-  title: "VALORANT OBS Broadcast Overlay",
+  title: "Custom HUD — Valorant OBS Broadcast",
   description:
-    "Real-time OBS Browser Source overlays for Valorant Agent Pick and After Match Results",
+    "Real-time OBS Browser Source overlays for Valorant Map Veto, Agent Pick, In-Game HUD, and After Match Results",
 };
 
 export default function RootLayout({

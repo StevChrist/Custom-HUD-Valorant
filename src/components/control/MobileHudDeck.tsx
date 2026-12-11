@@ -14,7 +14,6 @@ import {
   Minus,
   Monitor,
   Plus,
-  Radio,
   RotateCcw,
   Sparkles,
   Timer,
@@ -71,12 +70,12 @@ const DECK_SCENES: {
 
 export function MobileHudDeck() {
   const router = useRouter();
-  const { state, agentsById, mapsById, weaponsById, connected } =
+  const { state, agentsById, mapsById, weaponsById, connected, obsClients, error } =
     useOverlayStream();
 
   const [origin, setOrigin] = useState("http://localhost:3080");
   const [copiedMaster, setCopiedMaster] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -118,7 +117,6 @@ export function MobileHudDeck() {
 
   const commitState = useCallback(
     async (next: OverlayState) => {
-      setSaving(true);
       try {
         const res = await fetch("/api/state", {
           method: "PUT",
@@ -127,11 +125,36 @@ export function MobileHudDeck() {
         });
         if (res.status === 401) {
           router.replace("/login?next=/hud");
+          return;
         }
+        if (!res.ok) {
+          const msg = `Mobile Deck save failed (HTTP ${res.status})`;
+          setSaveError(msg);
+          fetch("/api/logs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              category: "ERROR",
+              action: "HUD Deck Save Failed",
+              details: msg,
+            }),
+          }).catch(() => {});
+          return;
+        }
+        setSaveError(null);
       } catch (err) {
         console.error("[MobileHudDeck] Failed to save state:", err);
-      } finally {
-        setSaving(false);
+        const msg = err instanceof Error ? err.message : "Network error";
+        setSaveError(msg);
+        fetch("/api/logs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            category: "ERROR",
+            action: "HUD Deck Save Network Error",
+            details: msg,
+          }),
+        }).catch(() => {});
       }
     },
     [router]
@@ -171,7 +194,10 @@ export function MobileHudDeck() {
     if (sceneId === "in-game-buy" || sceneId === "in-game-live") {
       const targetPhase: InGamePhase =
         sceneId === "in-game-buy" ? "buy" : "combat";
-      const dur = targetPhase === "buy" ? 30 : 100;
+      const dur =
+        targetPhase === "buy"
+          ? (state.inGame.buyDurationSeconds ?? 30)
+          : (state.inGame.combatDurationSeconds ?? 100);
       const switchingWithinInGame = activeSource === "inGame" && !forceReplay;
 
       commitState({
@@ -180,6 +206,8 @@ export function MobileHudDeck() {
           ...state.inGame,
           phase: targetPhase,
           showTabOverview: targetPhase === "buy",
+          preSpikeSnapshot:
+            targetPhase === "buy" ? null : state.inGame.preSpikeSnapshot,
           // Broadcast Banners are strictly restricted to In-Game Live
           activeBanner:
             targetPhase === "buy" ? null : state.inGame.activeBanner,
@@ -374,6 +402,27 @@ export function MobileHudDeck() {
   };
 
   const activeSceneMeta = DECK_SCENES.find((s) => s.id === activeMasterScene);
+  const isVisionOnline =
+    Boolean(state?.inGame.visionConnectedAt) &&
+    nowMs - (state?.inGame.visionConnectedAt ?? 0) < 12000;
+  const activeErrorMsg = error || saveError;
+  const statusDotMode: "error" | "active" | "idle" =
+    !connected || Boolean(activeErrorMsg)
+      ? "error"
+      : obsClients > 0 || isVisionOnline
+        ? "active"
+        : "idle";
+  const statusDotTitle =
+    statusDotMode === "error"
+      ? `Error: ${activeErrorMsg || "Disconnected"}`
+      : statusDotMode === "active"
+        ? `Connected: VPS + ${[
+            obsClients > 0 ? `OBS (${obsClients})` : null,
+            isVisionOnline ? "Vision OCR" : null,
+          ]
+            .filter(Boolean)
+            .join(" & ")}`
+        : "Standby: Connected to VPS (OBS & OCR idle)";
 
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100 flex flex-col overflow-x-hidden pb-[env(safe-area-inset-bottom)]">
@@ -384,26 +433,21 @@ export function MobileHudDeck() {
         <div className="max-w-5xl mx-auto px-3 sm:px-5 h-13 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="font-broadcast font-bold text-sm sm:text-base uppercase tracking-[0.08em] text-white whitespace-nowrap">
-              HUD <span className="text-zinc-400">DECK</span>
+              CUSTOM <span className="text-zinc-400">HUD</span>
             </span>
 
-            <div
-              className={`px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1.5 shrink-0 transition-all ${
-                connected
-                  ? "bg-gradient-to-b from-[#063321] to-[#042115] border border-emerald-500 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.22)]"
-                  : "bg-amber-950/60 border border-amber-500/60 text-amber-300"
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 transition-all ${
+                statusDotMode === "error"
+                  ? "bg-rose-500 animate-pulse shadow-[0_0_10px_rgba(244,63,94,0.9)]"
+                  : statusDotMode === "active"
+                    ? "bg-emerald-400 animate-pulse shadow-[0_0_10px_rgba(52,211,153,0.9)]"
+                    : "bg-zinc-500"
               }`}
-              title={
-                connected ? (saving ? "Syncing..." : "OBS Live") : "Offline"
-              }
-            >
-              <Radio
-                className={`w-3 h-3 ${connected ? "animate-pulse" : ""}`}
-              />
-              <span className="hidden sm:inline">
-                {connected ? (saving ? "Sync" : "OBS Live") : "Offline"}
-              </span>
-            </div>
+              title={statusDotTitle}
+              aria-label={statusDotTitle}
+              data-status-dot={statusDotMode}
+            />
           </div>
 
           {/* Read-only live match score chip so operator always sees instant +1 score on phone & tablet */}

@@ -81,6 +81,14 @@ export interface RoundHistoryEntry {
   manuallyEdited?: boolean;
 }
 
+export interface PreSpikeSnapshot {
+  phase: InGamePhase;
+  durationSeconds: number;
+  remainingSeconds: number;
+  running: boolean;
+  displayFormat: TimerDisplayFormat;
+}
+
 export interface InGameHudState {
   eventTitle: string;
   nextMapName: string;
@@ -96,6 +104,12 @@ export interface InGameHudState {
   showRoundHistory: boolean;
   autoFinalizeMatch: boolean;
   spectatedPlayerId: string | null;
+  /** Customizable default durations (seconds) so operator can adapt if Valorant changes round/buy clocks */
+  buyDurationSeconds?: number;
+  combatDurationSeconds?: number;
+  spikeDurationSeconds?: number;
+  /** Saved clock & phase right before Spike Planted so clicking Spike again cancels & restores previous time */
+  preSpikeSnapshot?: PreSpikeSnapshot | null;
   roundTimer: PickTimerState;
   roundHistory: RoundHistoryEntry[];
   leftTimeoutsRemaining: number;

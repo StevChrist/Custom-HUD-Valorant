@@ -58,7 +58,7 @@ function LoginFormContent() {
               <span>Private Broadcast Access</span>
             </div>
             <h1 className="font-broadcast font-bold text-2xl uppercase tracking-[0.06em] text-white leading-tight">
-              VALORANT <span className="text-zinc-400">OBS SUITE</span>
+              CUSTOM <span className="text-zinc-400">HUD</span>
             </h1>
             <p className="text-xs text-zinc-400 leading-relaxed">
               Sign in as tournament operator to control Map Veto, Agent Pick, In-Game HUD, and After Match overlays.

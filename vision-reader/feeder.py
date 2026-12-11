@@ -1611,29 +1611,29 @@ def parse_ingame_top_clock(
     if clock_match:
         mins, secs = int(clock_match.group(1)), int(clock_match.group(2))
         total_sec = mins * 60 + secs
-        if 0 <= total_sec <= 120:
+        if 0 <= total_sec <= 300:
             explicit_buy = any(
                 kw in buy_banner_txt for kw in ("BUY", "BELI", "SHOP", "BARRIER")
             )
             continued_buy = (
                 prev_phase == "buy"
-                and total_sec <= 45
+                and total_sec <= 60
                 and (prev_sec is None or total_sec <= prev_sec + 1)
             )
             jumped_to_buy = (
-                25 <= total_sec <= 45
+                25 <= total_sec <= 60
                 and (
                     prev_phase in ("spike", "round-end")
                     or (prev_sec is not None and prev_sec <= 5 and total_sec >= 25)
                 )
             )
-            is_buy = total_sec <= 45 and (explicit_buy or continued_buy or jumped_to_buy)
+            is_buy = (explicit_buy and total_sec <= 90) or (total_sec <= 60 and (continued_buy or jumped_to_buy))
             payload["roundTimerSeconds"] = total_sec
             if not spike_planted:
                 payload["phase"] = "buy" if is_buy else "combat"
                 payload["showTabOverview"] = bool(is_buy)
                 payload["roundTimerDuration"] = (
-                    (45 if total_sec > 30 else 30) if is_buy else 100
+                    max(30, total_sec) if is_buy else max(100, total_sec)
                 )
                 payload["statusNote"] = (
                     f"{'BUY PHASE' if is_buy else 'LIVE'} {mins}:{secs:02d}"
@@ -2240,7 +2240,7 @@ def run_engine(args: argparse.Namespace) -> int:
                                 prev_phase != cur_phase
                                 or predicted_sec is None
                                 or cur_sec is None
-                                or abs(cur_sec - predicted_sec) >= (1 if cur_phase == "buy" else 2)
+                                or abs(cur_sec - predicted_sec) >= 1
                                 or is_paused
                                 or ("leftScore" in send_payload)
                                 or bool(new_kf_events)
