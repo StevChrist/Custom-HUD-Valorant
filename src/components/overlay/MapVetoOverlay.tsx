@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import type { OverlayState, ValorantMap } from "@/types/overlay";
+import { deriveTeamTag } from "@/lib/stats";
 import { useOverlayEntrance } from "@/hooks/useOverlayEntrance";
 import {
   DefaultTournamentLogo,
@@ -66,33 +67,63 @@ export function MapVetoOverlay({
   const isBo1 = bestOf === 1;
   const isBo5 = bestOf === 5;
   const seriesMaps = inGame.seriesMaps ?? [];
+  const leftTag = deriveTeamTag(leftTeam.name, leftTeam.shortTag);
+  const rightTag = deriveTeamTag(rightTeam.name, rightTeam.shortTag);
 
   return (
     <div
       key={animKey}
-      className={`relative w-[1920px] h-[1080px] overflow-hidden bg-[#060912] text-white select-none ${
+      className={`relative w-[1920px] h-[1080px] overflow-hidden bg-[#050811] text-white select-none ${
         isExiting ? "animate-hud-exit" : "animate-after-backdrop"
       }`}
     >
-      {/* Atmospheric Dual-Team Obsidian Backdrop */}
+      {/* Animated Championship Dual-Team Stage Backdrop */}
       <div
-        className="absolute inset-0 pointer-events-none animate-after-ambient"
+        className="absolute inset-0 pointer-events-none"
         style={{
-          background: `
-            radial-gradient(ellipse at 14% 12%, ${theme.teamLeftBar}38 0%, transparent 48%),
-            radial-gradient(ellipse at 86% 12%, ${theme.teamRightBar}38 0%, transparent 48%),
-            radial-gradient(ellipse at 50% 100%, ${theme.accentPrimary}18 0%, transparent 50%),
-            linear-gradient(180deg, #0b1121 0%, #070b16 55%, #050810 100%)
-          `,
+          background:
+            "linear-gradient(180deg, #0b1122 0%, #070b16 54%, #04070f 100%)",
         }}
       />
 
-      {/* Architectural Diagonal Light Texture */}
+      {/* Drifting Left Team Energy Bloom */}
       <div
-        className="absolute inset-0 pointer-events-none opacity-[0.04]"
+        className="absolute -left-[12%] -top-[18%] w-[1150px] h-[860px] rounded-full pointer-events-none blur-[110px] animate-veto-orb-left"
+        style={{
+          background: `radial-gradient(circle, ${theme.teamLeftBar}66 0%, ${theme.teamLeftBar}22 44%, transparent 72%)`,
+        }}
+      />
+
+      {/* Drifting Right Team Energy Bloom */}
+      <div
+        className="absolute -right-[12%] -top-[14%] w-[1150px] h-[860px] rounded-full pointer-events-none blur-[110px] animate-veto-orb-right"
+        style={{
+          background: `radial-gradient(circle, ${theme.teamRightBar}66 0%, ${theme.teamRightBar}22 44%, transparent 72%)`,
+        }}
+      />
+
+      {/* Bottom Gold/Accent Horizon Glow */}
+      <div
+        className="absolute inset-x-0 bottom-0 h-[420px] pointer-events-none animate-after-ambient"
+        style={{
+          background: `radial-gradient(ellipse at 50% 100%, ${theme.accentPrimary}26 0%, transparent 62%)`,
+        }}
+      />
+
+      {/* Continuous Drifting Diagonal Broadcast Lines */}
+      <div
+        className="absolute -inset-[80px] pointer-events-none opacity-[0.065] animate-veto-grid-drift"
         style={{
           backgroundImage:
             "repeating-linear-gradient(-45deg, #ffffff 0px, #ffffff 1px, transparent 1px, transparent 36px)",
+        }}
+      />
+
+      {/* Periodic Soft Studio Spotlight Sweep */}
+      <div
+        className="absolute inset-y-0 left-0 w-[44%] pointer-events-none animate-veto-stage-sweep"
+        style={{
+          background: `linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.22) 50%, transparent 100%)`,
         }}
       />
 
@@ -118,7 +149,7 @@ export function MapVetoOverlay({
             }}
           />
 
-          {/* Left: TEAM A VS TEAM B */}
+          {/* Left: TEAM A VS TEAM B (Short Nick / Tag for zero truncation) */}
           <div className="flex items-center gap-6 min-w-0">
             <div className="flex items-center gap-4 min-w-0">
               <div
@@ -133,8 +164,8 @@ export function MapVetoOverlay({
                   sizeClass="w-[66px] h-[66px]"
                 />
               </div>
-              <span className="font-broadcast font-bold uppercase tracking-[0.04em] text-[52px] leading-none text-white truncate max-w-[340px]">
-                {leftTeam.name || "TEAM A"}
+              <span className="font-broadcast font-bold uppercase tracking-[0.06em] text-[56px] leading-none text-white whitespace-nowrap">
+                {leftTag}
               </span>
             </div>
 
@@ -150,8 +181,8 @@ export function MapVetoOverlay({
             </div>
 
             <div className="flex items-center gap-4 min-w-0">
-              <span className="font-broadcast font-bold uppercase tracking-[0.04em] text-[52px] leading-none text-white truncate max-w-[340px]">
-                {rightTeam.name || "TEAM B"}
+              <span className="font-broadcast font-bold uppercase tracking-[0.06em] text-[56px] leading-none text-white whitespace-nowrap">
+                {rightTag}
               </span>
               <div
                 style={{
@@ -168,10 +199,10 @@ export function MapVetoOverlay({
             </div>
           </div>
 
-          {/* Right: Event Title + BO Format + Tournament Logo */}
-          <div className="flex items-center gap-5 shrink-0">
+          {/* Right: Event Title + BO Format Tightly Paired Next to Tournament Logo */}
+          <div className="flex items-center gap-3 shrink-0">
             <div className="flex flex-col items-end text-right">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center justify-end gap-2">
                 <span
                   className="px-2.5 py-0.5 font-broadcast font-bold uppercase tracking-[0.18em] text-[13px] text-[#080b14]"
                   style={{ backgroundColor: theme.accentPrimary }}
@@ -179,24 +210,24 @@ export function MapVetoOverlay({
                   BO{bestOf} • MAP VETO
                 </span>
               </div>
-              <span className="font-broadcast font-bold uppercase tracking-[0.18em] text-[17px] text-white/75 mt-1.5 max-w-[360px] truncate">
+              <span className="font-broadcast font-bold uppercase tracking-[0.16em] text-[17px] text-white/80 mt-1.5 max-w-[360px] truncate">
                 {inGame.eventTitle || "CHAMPIONSHIP SERIES"}
               </span>
             </div>
 
-            <div className="h-14 w-[1px] bg-white/12" />
+            <div className="h-12 w-[1px] bg-white/15 shrink-0" />
 
-            <div className="w-[82px] h-[72px] flex items-center justify-center">
+            <div className="h-[66px] flex items-center justify-end shrink-0">
               {theme.tournamentLogoUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={theme.tournamentLogoUrl}
                   alt="Tournament Logo"
-                  className="max-h-[64px] max-w-[80px] object-contain"
+                  className="h-[58px] w-auto max-w-[92px] object-contain"
                 />
               ) : (
                 <DefaultTournamentLogo
-                  className="w-[54px] h-[54px]"
+                  className="w-[52px] h-[52px]"
                   color="#FFFFFF"
                   accent={theme.accentPrimary}
                 />
@@ -244,7 +275,7 @@ export function MapVetoOverlay({
               {bans.map((ban, idx) => {
                 const mapObj = ban.mapId ? mapsById.get(ban.mapId) : undefined;
                 const isLeftBan = ban.team === "left";
-                const teamName = isLeftBan ? leftTeam.name : rightTeam.name;
+                const teamTag = isLeftBan ? leftTag : rightTag;
                 const teamColor = isLeftBan
                   ? theme.teamLeftBar
                   : theme.teamRightBar;
@@ -290,7 +321,7 @@ export function MapVetoOverlay({
                           color: mapObj ? teamColor : "rgba(255,255,255,0.45)",
                         }}
                       >
-                        {teamName} BAN
+                        {teamTag} BAN
                       </div>
                       <div
                         className={`font-broadcast font-bold uppercase tracking-[0.04em] leading-none mt-1.5 truncate ${
@@ -338,11 +369,13 @@ export function MapVetoOverlay({
 
               const defIsLeft = pick.defTeam === "left";
               const defTeamObj = defIsLeft ? leftTeam : rightTeam;
-              const atkTeamObj = defIsLeft ? rightTeam : leftTeam;
+              const defTeamTag = defIsLeft ? leftTag : rightTag;
+              const atkTeamTag = defIsLeft ? rightTag : leftTag;
               const defColor = defIsLeft
                 ? theme.teamLeftBar
                 : theme.teamRightBar;
               const pickTeamObj = isLeftPick ? leftTeam : rightTeam;
+              const pickTeamTag = isLeftPick ? leftTag : rightTag;
 
               const seriesEntry = seriesMaps[idx];
               const isCompleted =
@@ -464,17 +497,17 @@ export function MapVetoOverlay({
                           sizeClass="w-6 h-6"
                         />
                         <span
-                          className={`font-broadcast font-bold uppercase tracking-[0.04em] text-white truncate ${
+                          className={`font-broadcast font-bold uppercase tracking-[0.06em] text-white whitespace-nowrap ${
                             isBo5 ? "text-[18px]" : "text-[22px]"
                           }`}
                         >
-                          {defTeamObj.name}
+                          {defTeamTag}
                         </span>
                       </div>
 
                       {!isBo5 && (
-                        <span className="font-broadcast font-bold uppercase tracking-[0.14em] text-[12px] text-white/45 shrink-0">
-                          ATK: {atkTeamObj.name}
+                        <span className="font-broadcast font-bold uppercase tracking-[0.14em] text-[12px] text-white/50 shrink-0">
+                          ATK: {atkTeamTag}
                         </span>
                       )}
                     </div>
@@ -502,12 +535,12 @@ export function MapVetoOverlay({
                             sizeClass="w-6 h-6"
                           />
                           <span
-                            className={`font-broadcast font-bold uppercase tracking-[0.04em] truncate ${
+                            className={`font-broadcast font-bold uppercase tracking-[0.06em] whitespace-nowrap ${
                               isBo5 ? "text-[18px]" : "text-[22px]"
                             }`}
                             style={{ color: pickAccent }}
                           >
-                            {pickTeamObj.name}
+                            {pickTeamTag}
                           </span>
                         </div>
                       )}

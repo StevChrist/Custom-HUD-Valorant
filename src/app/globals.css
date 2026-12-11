@@ -563,6 +563,79 @@ body.obs-transparent {
 }
 
 /* =========================================================
+   Map Veto Animated Championship Stage Backdrop
+   ========================================================= */
+@keyframes vetoOrbLeft {
+  0%,
+  100% {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+    opacity: 0.52;
+  }
+  50% {
+    transform: translate3d(7%, 6%, 0) scale(1.16);
+    opacity: 0.78;
+  }
+}
+
+@keyframes vetoOrbRight {
+  0%,
+  100% {
+    transform: translate3d(4%, -2%, 0) scale(1.04);
+    opacity: 0.52;
+  }
+  50% {
+    transform: translate3d(-7%, 7%, 0) scale(1.18);
+    opacity: 0.78;
+  }
+}
+
+@keyframes vetoGridDrift {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(51px, 51px, 0);
+  }
+}
+
+@keyframes vetoStageSweep {
+  0% {
+    transform: translateX(-45%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.14;
+  }
+  55% {
+    opacity: 0.08;
+  }
+  100% {
+    transform: translateX(145%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.animate-veto-orb-left {
+  will-change: transform, opacity;
+  animation: vetoOrbLeft 14s ease-in-out infinite;
+}
+
+.animate-veto-orb-right {
+  will-change: transform, opacity;
+  animation: vetoOrbRight 16s ease-in-out infinite;
+}
+
+.animate-veto-grid-drift {
+  will-change: transform;
+  animation: vetoGridDrift 6s linear infinite;
+}
+
+.animate-veto-stage-sweep {
+  will-change: transform, opacity;
+  animation: vetoStageSweep 9s ease-in-out infinite;
+}
+
+/* =========================================================
    In-Game Broadcast Banners (Timeout, ACE, Round Win)
    ========================================================= */
 @keyframes broadcastBannerIn {
