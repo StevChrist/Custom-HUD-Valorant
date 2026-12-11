@@ -1,0 +1,13 @@
+node_modules
+.next
+.git
+.env
+.env.*
+data
+tunnel
+vision-reader/*
+!vision-reader/feeder.py
+!vision-reader/requirements.txt
+!vision-reader/regions.json
+*.log
+*.bak

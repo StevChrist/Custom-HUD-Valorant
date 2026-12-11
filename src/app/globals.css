@@ -1,0 +1,622 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+  }
+}
+
+/* OBS Overlay transparent canvas override */
+html.obs-transparent,
+body.obs-transparent {
+  background: transparent !important;
+  overflow: hidden !important;
+}
+
+/* =========================================================
+   Broadcast Lock-In & Picking Animations (OBS Hardware GPU)
+   ========================================================= */
+
+@keyframes valLockPortrait {
+  0% {
+    transform: scale(1.24) translateY(8%);
+    filter: brightness(2.2) saturate(1.4) contrast(1.15);
+  }
+  38% {
+    transform: scale(1.04) translateY(0%);
+    filter: brightness(1.35) saturate(1.15) contrast(1.05);
+  }
+  100% {
+    transform: scale(1) translateY(0%);
+    filter: brightness(1) saturate(1) contrast(1);
+  }
+}
+
+@keyframes valLockSweep {
+  0% {
+    transform: translateX(-160%) skewX(-24deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateX(260%) skewX(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes valLockFlash {
+  0% {
+    opacity: 0.92;
+  }
+  45% {
+    opacity: 0.25;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes valLockBarSurge {
+  0% {
+    transform: scaleX(0.15);
+    filter: brightness(2.2);
+  }
+  55% {
+    transform: scaleX(1);
+    filter: brightness(1.7);
+  }
+  100% {
+    transform: scaleX(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes valLockRolePop {
+  0% {
+    transform: scale(0.25) rotate(-18deg);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.16) rotate(4deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+@keyframes valPickHoverIn {
+  0% {
+    transform: translateY(14px) scale(1.06);
+    opacity: 0.2;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes valPickScan {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@keyframes valScorePop {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.5;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-val-lock-portrait {
+  animation: valLockPortrait 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-val-lock-sweep {
+  animation: valLockSweep 720ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-val-lock-flash {
+  animation: valLockFlash 560ms ease-out both;
+}
+
+.animate-val-lock-bar {
+  animation: valLockBarSurge 640ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-val-lock-role {
+  animation: valLockRolePop 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.animate-val-pick-hover {
+  animation: valPickHoverIn 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-val-pick-scan {
+  animation: valPickScan 1.5s ease-in-out infinite;
+}
+
+.animate-val-score-pop {
+  animation: valScorePop 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes sponsorSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sponsorProgressDrain {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.animate-sponsor-in {
+  animation: sponsorSlideIn 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-sponsor-progress {
+  transform-origin: left center;
+  animation-name: sponsorProgressDrain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* =========================================================
+   Broadcast Scene Entrance & Mode-Switch Animations (60fps GPU)
+   ========================================================= */
+@keyframes hudDropTop {
+  0% {
+    opacity: 0;
+    transform: translateY(-28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hudRiseUp {
+  0% {
+    opacity: 0;
+    transform: translateY(32px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hudSlideLeft {
+  0% {
+    opacity: 0;
+    transform: translateX(-44px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes hudSlideRight {
+  0% {
+    opacity: 0;
+    transform: translateX(44px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes hudPopIn {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hudWingLeft {
+  0% {
+    opacity: 0;
+    transform: translateX(36px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes hudWingRight {
+  0% {
+    opacity: 0;
+    transform: translateX(-36px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-hud-drop-top {
+  animation: hudDropTop 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hud-rise-up {
+  animation: hudRiseUp 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hud-slide-left {
+  animation: hudSlideLeft 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hud-slide-right {
+  animation: hudSlideRight 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hud-pop-in {
+  animation: hudPopIn 400ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hud-wing-left {
+  animation: hudWingLeft 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hud-wing-right {
+  animation: hudWingRight 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes hudExitOut {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes hudExitTop {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-34px);
+  }
+}
+
+@keyframes hudExitBottom {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(42px) scale(0.98);
+  }
+}
+
+@keyframes hudExitLeft {
+  0% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-56px);
+  }
+}
+
+@keyframes hudExitRight {
+  0% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(56px);
+  }
+}
+
+@keyframes hudExitPop {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.94);
+  }
+}
+
+/* =========================================================
+   Upgraded Buy Phase & Choreographed After Match Reveals
+   ========================================================= */
+@keyframes buyFrameReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scaleY(0.93);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+  }
+}
+
+@keyframes roundChipPop {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.75);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes afterBackdropIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes afterBoxReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes afterAgentLeft {
+  0% {
+    opacity: 0;
+    transform: translateX(-34px) scale(1.06);
+    filter: brightness(1.45);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes afterAgentRight {
+  0% {
+    opacity: 0;
+    transform: translateX(34px) scale(1.06);
+    filter: brightness(1.45);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes afterNameSlide {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes afterStatPop {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes afterBarGrow {
+  0% {
+    transform: scaleX(0);
+    opacity: 0.3;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+.animate-hud-exit {
+  animation: hudExitOut 380ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.animate-hud-exit-top {
+  animation: hudExitTop 340ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.animate-hud-exit-bottom {
+  animation: hudExitBottom 360ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.animate-hud-exit-left {
+  animation: hudExitLeft 340ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.animate-hud-exit-right {
+  animation: hudExitRight 340ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.animate-hud-exit-pop {
+  animation: hudExitPop 320ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.animate-buy-frame-in {
+  transform-origin: bottom center;
+  animation: buyFrameReveal 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-round-chip-pop {
+  animation: roundChipPop 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.animate-after-backdrop {
+  animation: afterBackdropIn 360ms ease-out both;
+}
+
+.animate-after-box-in {
+  animation: afterBoxReveal 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-after-agent-left {
+  animation: afterAgentLeft 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-after-agent-right {
+  animation: afterAgentRight 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-after-name-in {
+  animation: afterNameSlide 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-after-stat-in {
+  animation: afterStatPop 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-after-bar-grow {
+  transform-origin: left center;
+  animation: afterBarGrow 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes afterMapMotion {
+  0% {
+    transform: scale(1.06) translate3d(0%, 0%, 0);
+  }
+  33% {
+    transform: scale(1.14) translate3d(-1.8%, -1.1%, 0);
+  }
+  66% {
+    transform: scale(1.11) translate3d(1.6%, -0.7%, 0);
+  }
+  100% {
+    transform: scale(1.06) translate3d(0%, 0%, 0);
+  }
+}
+
+@keyframes afterAmbientPulse {
+  0%,
+  100% {
+    opacity: 0.85;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-after-map-motion {
+  will-change: transform;
+  animation: afterMapMotion 26s ease-in-out infinite;
+}
+
+.animate-after-ambient {
+  animation: afterAmbientPulse 10s ease-in-out infinite;
+}
+
+/* =========================================================
+   In-Game Broadcast Banners (Timeout, ACE, Round Win)
+   ========================================================= */
+@keyframes broadcastBannerIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-18px) scaleX(0.84) scaleY(0.92);
+    filter: brightness(1.45);
+  }
+  58% {
+    opacity: 1;
+    transform: translateY(0) scaleX(1.015) scaleY(1);
+    filter: brightness(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scaleX(1) scaleY(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes broadcastBannerOut {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scaleX(1) scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-16px) scaleX(0.88) scaleY(0.94);
+  }
+}
+
+.animate-broadcast-banner-in {
+  animation: broadcastBannerIn 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-broadcast-banner-out {
+  animation: broadcastBannerOut 320ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+/* Custom sleek scrollbars for Control Panel */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #09090b;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}

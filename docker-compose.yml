@@ -1,0 +1,42 @@
+services:
+  valorant-obs-overlay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: valorant_obs_overlay
+    restart: unless-stopped
+    # Bind privately to localhost by default; set BIND_HOST in .env for private mesh/LAN access
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:3006:3080"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=3080
+      - HOSTNAME=0.0.0.0
+      - NODE_OPTIONS=--tls-max-v1.2
+    volumes:
+      - valorant_obs_data:/app/data
+    mem_limit: 512m
+    cpus: "1.0"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3080/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  valorant-obs-tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: valorant_obs_tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    volumes:
+      - ./tunnel:/etc/cloudflared:ro
+    depends_on:
+      - valorant-obs-overlay
+    mem_limit: 96m
+    cpus: "0.25"
+
+volumes:
+  valorant_obs_data:

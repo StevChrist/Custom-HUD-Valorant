@@ -1,0 +1,31 @@
+# Dependencies & build output
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# Runtime state, SQLite databases & uploaded logos
+data/*.json
+data/*.db*
+data/uploads/*
+!data/uploads/.gitkeep
+
+# Secrets, environment files & private Cloudflare tunnel credentials
+.env
+.env.*
+!.env.example
+tunnel/
+
+# Vision OCR local runtime artifacts & private launchers
+vision-reader/.venv/
+vision-reader/__pycache__/
+vision-reader/*.pyc
+vision-reader/templates/
+vision-reader/calibration-preview.png
+vision-reader/start-vision-vps.bat
+vision-reader/*.local.bat
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
