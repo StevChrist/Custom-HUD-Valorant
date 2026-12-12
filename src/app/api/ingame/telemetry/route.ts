@@ -305,9 +305,12 @@ function mergePlayer(
     return { ...slot, active: nextActive };
   }
 
+  // When a player is DEAD on TAB, their portrait is darkened/desaturated — preserve their locked alive agentId!
   const nextAgentId =
     patch.agentId !== undefined && patch.agentId !== null
-      ? patch.agentId
+      ? patch.alive === false && slot.agentId
+        ? slot.agentId
+        : patch.agentId
       : slot.agentId;
 
   const nextUltMax =
@@ -315,13 +318,24 @@ function mergePlayer(
       ? Math.max(5, Math.min(10, Math.trunc(patch.ultMax)))
       : slot.ultMax;
 
+  // Prefer cleaner/longer non-empty OCR name, never overwrite a good name with a 1-2 char glitch
+  const incomingName =
+    typeof patch.name === "string" ? patch.name.trim() : "";
+  const isDefaultSlotName =
+    !slot.name ||
+    /^player\s*\d+$/i.test(slot.name.trim()) ||
+    /^[lr]\d+$/i.test(slot.name.trim());
+  const nextName =
+    incomingName.length >= 2
+      ? isDefaultSlotName || incomingName.length >= slot.name.trim().length - 2
+        ? incomingName
+        : slot.name
+      : slot.name;
+
   return {
     ...slot,
     active: nextActive,
-    name:
-      typeof patch.name === "string" && patch.name.trim().length > 0
-        ? patch.name.trim()
-        : slot.name,
+    name: nextName,
     agentId: nextAgentId,
     pickStatus: nextAgentId ? "locked" : slot.pickStatus,
     alive: typeof patch.alive === "boolean" ? patch.alive : slot.alive,
@@ -376,6 +390,102 @@ function mergePlayer(
 }
 
 /**
+ * Stabilizes incoming TAB scoreboard patches against Valorant's mid-match row re-sorting by kills/ACS.
+ * Matches incoming rows to existing team slots by:
+ *   1. Exact / fuzzy IGN match (immune to minor OCR typos like "ViJiEiCable" vs "Vi Ji Ei Cable")
+ *   2. Unique agentId match on the same team (handles non-Latin IGNs like Katakana cleanly!)
+ *   3. Unclaimed positional slot (for fresh matches / initial roster lock)
+ * Guarantees players stay in fixed broadcast cards (like VCT) and NEVER produce duplicate names!
+ */
+function alignTeamPatchesToSlots(
+  currentSlots: PlayerSlot[],
+  incomingPatches: TelemetryPlayerPatch[]
+): Map<string, TelemetryPlayerPatch> {
+  const assigned = new Map<string, TelemetryPlayerPatch>();
+  if (incomingPatches.length === 0) return assigned;
+
+  const hasEstablishedRoster = currentSlots.some(
+    (s) =>
+      (s.name && !/^player\s*\d+$/i.test(s.name.trim()) && !/^[lr]\d+$/i.test(s.name.trim())) ||
+      Boolean(s.agentId)
+  );
+  if (!hasEstablishedRoster) {
+    for (const p of incomingPatches) {
+      assigned.set(p.id, p);
+    }
+    return assigned;
+  }
+
+  const usedSlotIds = new Set<string>();
+  const remaining: TelemetryPlayerPatch[] = [];
+
+  const isSimilarName = (aRaw: string | undefined, bRaw: string | undefined): boolean => {
+    const a = ocrFold(normalizeIgn(aRaw));
+    const b = ocrFold(normalizeIgn(bRaw));
+    if (a.length < 2 || b.length < 2) return false;
+    if (a === b) return true;
+    if (a.length >= 4 && b.length >= 4) {
+      if (a.includes(b) || b.includes(a) || editDistanceAtMostOne(a, b)) return true;
+      // Handle 2-char OCR noise on long IGNs (e.g. "RylaiCrestfall" vs "RyiaiCrestall")
+      if (a.length >= 7 && b.length >= 7 && a.slice(0, 4) === b.slice(0, 4)) return true;
+      if (a.length >= 6 && b.length >= 6 && a.slice(-4) === b.slice(-4)) return true;
+    }
+    return false;
+  };
+
+  // Pass 1: Match by IGN name first (strongest identity across alive & dead rows!)
+  for (const patch of incomingPatches) {
+    if (patch.active === false) {
+      remaining.push(patch);
+      continue;
+    }
+    if (patch.name && patch.name.trim().length >= 2) {
+      const match = currentSlots.find(
+        (s) => !usedSlotIds.has(s.id) && isSimilarName(s.name, patch.name)
+      );
+      if (match) {
+        usedSlotIds.add(match.id);
+        assigned.set(match.id, patch);
+        continue;
+      }
+    }
+    remaining.push(patch);
+  }
+
+  // Pass 2: Match remaining patches by unique agentId (locks Katakana / unreadable IGNs!)
+  const stillRemaining: TelemetryPlayerPatch[] = [];
+  for (const patch of remaining) {
+    if (patch.active !== false && patch.agentId) {
+      const match = currentSlots.find(
+        (s) => !usedSlotIds.has(s.id) && s.agentId === patch.agentId
+      );
+      if (match) {
+        usedSlotIds.add(match.id);
+        assigned.set(match.id, patch);
+        continue;
+      }
+    }
+    stillRemaining.push(patch);
+  }
+
+  // Pass 3: Assign remaining patches to unclaimed slots (preferring original positional ID if free)
+  for (const patch of stillRemaining) {
+    if (!usedSlotIds.has(patch.id) && currentSlots.some((s) => s.id === patch.id)) {
+      usedSlotIds.add(patch.id);
+      assigned.set(patch.id, patch);
+    } else {
+      const fallback = currentSlots.find((s) => !usedSlotIds.has(s.id));
+      if (fallback) {
+        usedSlotIds.add(fallback.id);
+        assigned.set(fallback.id, patch);
+      }
+    }
+  }
+
+  return assigned;
+}
+
+/**
  * Full-auto telemetry ingestion endpoint for the Vanguard-safe Vision Engine.
  * Supports dynamic 1v1–5v5 active roster detection, agent auto-matching,
  * weapon/HP/KDA/ACS updates, and automatic SQLite match archival on Match End.
@@ -383,12 +493,6 @@ function mergePlayer(
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as TelemetryPayload;
-    const patchMap = new Map<string, TelemetryPlayerPatch>();
-    for (const p of body.players ?? []) {
-      if (p && typeof p.id === "string") {
-        patchMap.set(p.id, p);
-      }
-    }
 
     const prev = getOverlayState();
     const prevWon = isStandardMatchWin(
@@ -553,10 +657,15 @@ export async function POST(request: Request) {
       const shouldAutoRevive =
         !hasTabPlayers && (enteredBuyPhase || scoreAdvanced);
 
+      const leftIncoming = (body.players ?? []).filter((p) => p?.id?.startsWith("L"));
+      const rightIncoming = (body.players ?? []).filter((p) => p?.id?.startsWith("R"));
+      const leftAligned = alignTeamPatchesToSlots(current.leftTeam.players, leftIncoming);
+      const rightAligned = alignTeamPatchesToSlots(current.rightTeam.players, rightIncoming);
+
       let nextLeftPlayers = current.leftTeam.players.map((p, idx) => {
         const merged = mergePlayer(
           p,
-          patchMap.get(p.id),
+          leftAligned.get(p.id),
           typeof body.leftActiveCount === "number"
             ? idx < Math.max(1, Math.min(5, body.leftActiveCount))
             : undefined
@@ -566,7 +675,7 @@ export async function POST(request: Request) {
       let nextRightPlayers = current.rightTeam.players.map((p, idx) => {
         const merged = mergePlayer(
           p,
-          patchMap.get(p.id),
+          rightAligned.get(p.id),
           typeof body.rightActiveCount === "number"
             ? idx < Math.max(1, Math.min(5, body.rightActiveCount))
             : undefined

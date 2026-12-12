@@ -68,7 +68,7 @@ class ScreenFrameSource(FrameSource):
     def __init__(self, monitor_index: int) -> None:
         import mss
 
-        self._sct = mss.mss()
+        self._sct = mss.MSS()
         if monitor_index >= len(self._sct.monitors):
             raise RuntimeError(
                 f"Monitor #{monitor_index} not found (available: 1..{len(self._sct.monitors)-1})"
@@ -77,10 +77,33 @@ class ScreenFrameSource(FrameSource):
 
     def grab(self) -> np.ndarray | None:
         raw = np.array(self._sct.grab(self._mon))
-        return cv2.cvtColor(raw, cv2.COLOR_BGRA2BGR)
+        return np.ascontiguousarray(cv2.cvtColor(raw, cv2.COLOR_BGRA2BGR))
 
     def close(self) -> None:
         self._sct.close()
+
+
+def safe_ocr(ocr: RapidOCR, crop: np.ndarray) -> tuple[list[Any], Any]:
+    """
+    Crash-proof wrapper around RapidOCR:
+    - Guarantees C-contiguous uint8 BGR memory layout (prevents OpenCV ResizeImgError).
+    - Pads ultra-skinny strips (e.g. 140x1920 top bar) so RapidOCR's downscale never hits 0px height.
+    """
+    if crop is None or crop.size == 0:
+        return [], None
+    arr = np.ascontiguousarray(crop)
+    ch, cw = arr.shape[:2]
+    if ch < 8 or cw < 8:
+        return [], None
+    # Prevent extreme aspect ratios (e.g. >10:1) from downscaling height below 32px inside RapidOCR
+    min_h = max(48, int(cw / 9))
+    if ch < min_h:
+        arr = cv2.copyMakeBorder(arr, 0, min_h - ch, 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+    try:
+        res, elapse = ocr(arr)
+        return (res or []), elapse
+    except Exception:
+        return [], None
 
 
 class VirtualCamFrameSource(FrameSource):
@@ -276,11 +299,26 @@ class ValorantTemplateLibrary:
             p = self._download_cached(icon_url, TEMPLATES_DIR / "agents" / f"{uid}.png")
             if not p:
                 continue
-            img = cv2.imread(str(p), cv2.IMREAD_COLOR)
-            if img is None:
+            rgba_tab = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
+            if rgba_tab is None:
                 continue
-            # 34x34 full square for TAB portraits
-            tab_bgr = cv2.resize(img, (34, 34), interpolation=cv2.INTER_AREA)
+            if rgba_tab.ndim == 3 and rgba_tab.shape[2] == 4:
+                a_t = rgba_tab[:, :, 3:4].astype(np.float32) / 255.0
+                bg_t = np.full(
+                    (rgba_tab.shape[0], rgba_tab.shape[1], 3),
+                    (36, 42, 40),
+                    dtype=np.float32,
+                )
+                img = (
+                    rgba_tab[:, :, :3].astype(np.float32) * a_t + bg_t * (1.0 - a_t)
+                ).astype(np.uint8)
+            else:
+                img = rgba_tab[:, :, :3]
+            # Inner 84% face crop resized to 32x32 so 46x46 search window gets +/-7px auto-alignment!
+            ih_t, iw_t = img.shape[:2]
+            m_y, m_x = int(ih_t * 0.08), int(iw_t * 0.08)
+            inner_tab = img[m_y : max(m_y + 16, ih_t - m_y), m_x : max(m_x + 16, iw_t - m_x)]
+            tab_bgr = cv2.resize(inner_tab, (32, 32), interpolation=cv2.INTER_AREA)
             tab_gray = cv2.cvtColor(tab_bgr, cv2.COLOR_BGR2GRAY)
 
             # Official wide killfeedPortrait (exact asset used in Valorant Agent Select observer cards!)
@@ -407,9 +445,10 @@ class ValorantTemplateLibrary:
     def match_agent_tab(self, portrait_bgr: np.ndarray) -> tuple[str | None, str | None, float]:
         if not self.agents or portrait_bgr.size == 0:
             return None, None, 0.0
-        if float(np.std(portrait_bgr)) < 16.0:
+        if float(np.std(portrait_bgr)) < 14.0:
             return None, None, 0.0
-        sample_bgr = cv2.resize(portrait_bgr, (44, 44), interpolation=cv2.INTER_AREA)
+        # 46x46 search window vs 32x32 inner-face template => +/-7px translation tolerance!
+        sample_bgr = cv2.resize(portrait_bgr, (46, 46), interpolation=cv2.INTER_AREA)
         sample_gray = cv2.cvtColor(sample_bgr, cv2.COLOR_BGR2GRAY)
         best_uid: str | None = None
         best_name: str | None = None
@@ -423,12 +462,12 @@ class ValorantTemplateLibrary:
             c2 = float(
                 cv2.matchTemplate(sample_bgr, cv2.flip(tmpl_bgr, 1), cv2.TM_CCOEFF_NORMED).max()
             )
-            score = 0.60 * max(g1, g2) + 0.40 * max(c1, c2)
+            score = 0.55 * max(g1, g2) + 0.45 * max(c1, c2)
             if score > best_score:
                 best_score = score
                 best_uid = uid
                 best_name = name
-        return (best_uid, best_name, best_score) if best_score >= 0.42 else (None, None, best_score)
+        return (best_uid, best_name, best_score) if best_score >= 0.35 else (None, None, best_score)
 
     def match_agent_pick_banner(
         self,
@@ -526,7 +565,7 @@ def ocr_cell_text(ocr: RapidOCR, cell_bgr: np.ndarray, scale: float = 2.4) -> st
     if cell_bgr.size == 0:
         return ""
     up = cv2.resize(cell_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    res, _ = ocr(up)
+    res, _ = safe_ocr(ocr, up)
     if not res:
         return ""
     return " ".join(str(item[1]) for item in res if len(item) >= 2).strip()
@@ -542,7 +581,7 @@ def ocr_single_digit_or_int(
         return None
     padded_rgb = cv2.copyMakeBorder(cell_bgr, 8, 8, 10, 10, cv2.BORDER_REPLICATE)
     up_rgb = cv2.resize(padded_rgb, None, fx=2.4, fy=2.4, interpolation=cv2.INTER_CUBIC)
-    res_rgb, _ = ocr(up_rgb)
+    res_rgb, _ = safe_ocr(ocr, up_rgb)
     raw_rgb = "".join(str(item[1]) for item in (res_rgb or []) if len(item) >= 2)
     raw_rgb = (
         raw_rgb.replace("O", "0")
@@ -568,7 +607,7 @@ def ocr_single_digit_or_int(
     inv = 255 - bright
     padded_inv = cv2.copyMakeBorder(inv, 14, 14, 18, 18, cv2.BORDER_CONSTANT, value=255)
     up_inv = cv2.resize(padded_inv, None, fx=3.2, fy=3.2, interpolation=cv2.INTER_CUBIC)
-    res_inv, _ = ocr(cv2.cvtColor(up_inv, cv2.COLOR_GRAY2BGR))
+    res_inv, _ = safe_ocr(ocr, cv2.cvtColor(up_inv, cv2.COLOR_GRAY2BGR))
     raw_inv = "".join(str(item[1]) for item in (res_inv or []) if len(item) >= 2)
     raw_inv = (
         raw_inv.replace("O", "0")
@@ -589,7 +628,7 @@ def ocr_single_digit_or_int(
     # Pass 3: White-on-black padded fallback
     padded = cv2.copyMakeBorder(bright, 8, 8, 10, 10, cv2.BORDER_CONSTANT, value=0)
     up = cv2.resize(padded, None, fx=2.6, fy=2.6, interpolation=cv2.INTER_CUBIC)
-    res, _ = ocr(cv2.cvtColor(up, cv2.COLOR_GRAY2BGR))
+    res, _ = safe_ocr(ocr, cv2.cvtColor(up, cv2.COLOR_GRAY2BGR))
     raw = "".join(str(item[1]) for item in (res or []) if len(item) >= 2)
     raw = (
         raw.replace("O", "0")
@@ -631,8 +670,13 @@ def detect_armor_tier(armor_bgr: np.ndarray) -> int:
 def detect_tab_portrait_alive(portrait_bgr: np.ndarray) -> bool:
     if portrait_bgr.size == 0:
         return True
-    hsv = cv2.cvtColor(portrait_bgr, cv2.COLOR_BGR2HSV)
-    return not (float(np.mean(hsv[:, :, 1])) < 22.0 and float(np.mean(hsv[:, :, 2])) < 95.0)
+    ph, pw = portrait_bgr.shape[:2]
+    my, mx = max(1, int(ph * 0.14)), max(1, int(pw * 0.14))
+    inner = portrait_bgr[my : max(my + 4, ph - my), mx : max(mx + 4, pw - mx)]
+    hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
+    mean_s = float(np.mean(hsv[:, :, 1]))
+    mean_v = float(np.mean(hsv[:, :, 2]))
+    return not (mean_s < 28.0 and mean_v < 122.0)
 
 
 def detect_spike_carrier_badge(spike_bgr: np.ndarray) -> bool:
@@ -640,26 +684,121 @@ def detect_spike_carrier_badge(spike_bgr: np.ndarray) -> bool:
         return False
     hsv = cv2.cvtColor(spike_bgr, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-    yellow_lime = (h >= 18) & (h <= 56) & (s >= 35) & (v >= 165)
-    bright_white_core = (v >= 225) & (s < 40)
+    yellow_lime = (h >= 15) & (h <= 62) & (s >= 22) & (v >= 135)
+    bright_white_core = (v >= 205) & (s < 55)
     ratio = float(np.mean(yellow_lime))
-    return ratio >= 0.14 and (ratio + float(np.mean(bright_white_core))) >= 0.22
+    return ratio >= 0.08 and (ratio + float(np.mean(bright_white_core))) >= 0.14
 
 
 def parse_ult_string(text: str) -> tuple[bool, int | None, int | None]:
     upper = text.upper().strip()
     if "READY" in upper or "READ" in upper:
         return True, None, None
-    cleaned = upper.replace("O", "0").replace("I", "1").replace("l", "1")
+    cleaned = (
+        upper.replace("O", "0")
+        .replace("D", "0")
+        .replace("。", "0")
+        .replace("I", "1")
+        .replace("l", "1")
+        .replace("|", "/")
+    )
     m = ULT_FRAC_RE.search(cleaned)
     if m:
         pts, mx = int(m.group(1)), int(m.group(2))
         if 5 <= mx <= 10 and 0 <= pts <= mx:
             return pts >= mx, pts, mx
+    # Handle 3-digit slash misread (e.g. "218" -> 2/8, "117" -> 1/7, "078" -> 0/8, "077" -> 0/7)
+    m3 = re.search(r"(\d)[17/|L](\d)", cleaned)
+    if m3:
+        pts, mx = int(m3.group(1)), int(m3.group(2))
+        if 6 <= mx <= 9 and 0 <= pts <= mx:
+            return pts >= mx, pts, mx
     nums = [int(x) for x in DIGITS_RE.findall(cleaned)]
     if len(nums) == 2 and 5 <= nums[1] <= 10 and 0 <= nums[0] <= nums[1]:
         return nums[0] >= nums[1], nums[0], nums[1]
     return False, None, None
+
+
+def _boost_lab_crop(crop: np.ndarray, target_h: int = 36, tight: bool = True) -> np.ndarray:
+    """Normalize local LAB luminance (makes dimmed dead-row text crisp) and optionally tight-crop."""
+    if crop.size == 0:
+        return crop
+    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
+    p10, p99 = np.percentile(l, [10, 99])
+    if p99 > p10 + 8:
+        l = np.clip((l.astype(np.float32) - p10) * (195.0 / (p99 - p10)) + 40.0, 0, 255).astype(
+            np.uint8
+        )
+    out = cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
+    if tight:
+        ys, xs = np.where(l > 135)
+        if len(xs) >= 3:
+            x0 = max(0, int(xs.min()) - 4)
+            x1 = min(out.shape[1], int(xs.max()) + 5)
+            y0 = max(0, int(ys.min()) - 3)
+            y1 = min(out.shape[0], int(ys.max()) + 4)
+            out = out[y0:y1, x0:x1]
+    scale = target_h / max(1, out.shape[0])
+    return np.ascontiguousarray(
+        cv2.resize(out, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    )
+
+
+def rec_cell_fast(ocr: RapidOCR, crop: np.ndarray, target_h: int = 36, tight: bool = True) -> str:
+    """Ultra-fast recognition-only OCR (~35ms, skips heavy det CNN)."""
+    if crop.size == 0 or crop.shape[0] < 4 or crop.shape[1] < 4:
+        return ""
+    up = _boost_lab_crop(crop, target_h=target_h, tight=tight)
+    try:
+        res, _ = ocr(up, use_det=False, use_cls=False, use_rec=True)
+    except Exception:
+        return ""
+    if res and res[0]:
+        return str(res[0][0]).strip()
+    return ""
+
+
+def rec_digit_fast(ocr: RapidOCR, crop: np.ndarray, max_val: int = 99) -> int | None:
+    """Ultra-fast single-cell integer reader (~35ms) with thin-'1' geometry fallback."""
+    if crop.size == 0 or crop.shape[0] < 4 or crop.shape[1] < 4:
+        return None
+    raw = rec_cell_fast(ocr, crop, target_h=36, tight=True)
+    cleaned = (
+        raw.replace("O", "0")
+        .replace("o", "0")
+        .replace("D", "0")
+        .replace("Q", "0")
+        .replace("B", "0")
+        .replace("。", "0")
+        .replace("口", "0")
+        .replace("I", "1")
+        .replace("l", "1")
+        .replace("|", "1")
+        .replace("!", "1")
+        .replace("i", "1")
+        .replace("一", "1")
+    )
+    m = DIGITS_RE.search(cleaned)
+    if m:
+        val = int(m.group(0))
+        if 0 <= val <= max_val:
+            return val
+    # Thin vertical glyph fallback: Valorant's '1' is very narrow (~2-4px wide) and can read as ',' or '·'
+    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)
+    l = lab[:, :, 0]
+    p10, p99 = np.percentile(l, [10, 99])
+    if p99 > p10 + 12:
+        norm_l = np.clip((l.astype(np.float32) - p10) * (255.0 / (p99 - p10)), 0, 255).astype(np.uint8)
+        bright = (norm_l > 165).astype(np.uint8)
+        coords = cv2.findNonZero(bright)
+        if coords is not None and len(coords) >= 6:
+            _bx, _by, bw, bh = cv2.boundingRect(coords)
+            if bh >= max(5, int(crop.shape[0] * 0.35)) and bw <= max(4, int(bh * 0.45)):
+                return 1
+            if raw in (",", "，", "·", "."):
+                return 1
+    return None
 
 
 def parse_credits_string(text: str) -> int | None:
@@ -690,7 +829,7 @@ def parse_agent_select_frame(
     h, w = frame.shape[:2]
     tokens = pre_tokens
     if tokens is None:
-        res, _ = ocr(frame)
+        res, _ = safe_ocr(ocr, frame)
         tokens = [
             (
                 sum(p[0] for p in box) / 4.0,
@@ -932,8 +1071,16 @@ def find_tab_anchors(
     ocr: RapidOCR, frame: np.ndarray
 ) -> dict[str, tuple[float, float]] | None:
     h, w = frame.shape[:2]
-    search_img = frame[0 : int(h * 0.60), :]
-    res, _ = ocr(search_img)
+    # Fast tight header-band scan (~10x fewer pixels than upper-60% full frame!)
+    x0, x1 = int(w * 0.24), int(w * 0.77)
+    y0, y1 = int(h * 0.22), int(h * 0.38)
+    # 1ms pre-check: Valorant TAB header strip is dark charcoal; skip OCR on bright gameplay sky/walls
+    band = frame[y0:y1, x0:x1]
+    if band.size == 0:
+        return None
+    if float(np.mean(band)) > 95.0:
+        return None
+    res, _ = safe_ocr(ocr, band)
     if not res:
         return None
     targets = {"NAME", "ULTIMATE", "KDA", "LOADOUT", "CREDS", "PING"}
@@ -943,8 +1090,8 @@ def find_tab_anchors(
             continue
         key = txt.strip().upper().replace(" ", "")
         if key in targets and key not in found:
-            cx = sum(p[0] for p in box) / 4.0
-            cy = sum(p[1] for p in box) / 4.0
+            cx = x0 + sum(p[0] for p in box) / 4.0
+            cy = y0 + sum(p[1] for p in box) / 4.0
             found[key] = (cx, cy)
     if len(found) < 4:
         return None
@@ -1161,59 +1308,82 @@ def parse_tab_round_history(
     return cleaned_history, final_left, final_right, double_verified
 
 
+def detect_tab_box_fast(ocr: RapidOCR, frame: np.ndarray) -> dict[str, float] | None:
+    """
+    1ms OpenCV geometry + color-band gate for Valorant 16:9 TAB Scoreboard,
+    confirmed with 1 fast rec-only check (~35ms) — zero heavy det CNN!
+    """
+    h, w = frame.shape[:2]
+    if h < 360 or w < 640:
+        return None
+    aspect = w / float(h)
+    if not (1.65 <= aspect <= 1.90):
+        return None
+
+    xl = 0.2979 * w
+    tw = 0.4043 * w
+    rh = 0.04444 * tw
+    y_top0 = 0.3113 * h
+    y_bot0 = 0.5287 * h
+
+    # 1. Dark header strip & dark middle score divider check (1ms)
+    hdr_strip = safe_crop(frame, int(xl + 0.05 * tw), int(0.286 * h), int(xl + 0.95 * tw), int(0.308 * h))
+    mid_strip = safe_crop(frame, int(xl + 0.16 * tw), int(0.476 * h), int(xl + 0.95 * tw), int(0.522 * h))
+    if hdr_strip.size == 0 or mid_strip.size == 0:
+        return None
+    if float(np.mean(hdr_strip)) > 75.0 or float(np.mean(mid_strip)) > 55.0:
+        return None
+
+    # 2. Top team block must have teal tint (G > R) & Bottom team block must have crimson tint (R > G)
+    top_blk = safe_crop(frame, int(xl + 0.08 * tw), int(y_top0), int(xl + 0.92 * tw), int(y_top0 + 5 * rh))
+    bot_blk = safe_crop(frame, int(xl + 0.08 * tw), int(y_bot0), int(xl + 0.92 * tw), int(y_bot0 + 5 * rh))
+    if top_blk.size == 0 or bot_blk.size == 0:
+        return None
+    top_diff = float(np.mean(top_blk[:, :, 1].astype(np.float32) - top_blk[:, :, 2].astype(np.float32)))
+    bot_diff = float(np.mean(bot_blk[:, :, 2].astype(np.float32) - bot_blk[:, :, 1].astype(np.float32)))
+    if top_diff < 2.2 or bot_diff < 2.5:
+        return None
+
+    # 3. Fast rec-only header confirmation (~35ms): check "KDA" or "ULTIMATE" or "CREDS"
+    y_h1, y_h2 = int(0.288 * h), int(0.309 * h)
+    kda_hdr = rec_cell_fast(ocr, safe_crop(frame, int(xl + 0.50 * tw), y_h1, int(xl + 0.60 * tw), y_h2), target_h=30, tight=False).upper()
+    ult_hdr = rec_cell_fast(ocr, safe_crop(frame, int(xl + 0.34 * tw), y_h1, int(xl + 0.46 * tw), y_h2), target_h=30, tight=False).upper()
+    if ("KDA" not in kda_hdr and "KD" not in kda_hdr) and ("ULT" not in ult_hdr and "MAT" not in ult_hdr):
+        creds_hdr = rec_cell_fast(ocr, safe_crop(frame, int(xl + 0.84 * tw), y_h1, int(xl + 0.94 * tw), y_h2), target_h=30, tight=False).upper()
+        if "CRED" not in creds_hdr and "RED" not in creds_hdr:
+            return None
+
+    return {
+        "x_left": xl,
+        "table_w": tw,
+        "row_h": rh,
+        "y_top0": y_top0,
+        "y_bot0": y_bot0,
+        "y_hdr": 0.298 * h,
+    }
+
+
 def parse_valorant_tab_frame(
     frame: np.ndarray,
     ocr: RapidOCR,
     templates: ValorantTemplateLibrary,
     debug_out: pathlib.Path | None = None,
 ) -> dict[str, Any] | None:
-    anchors = find_tab_anchors(ocr, frame)
-    if not anchors:
+    box = detect_tab_box_fast(ocr, frame)
+    if not box:
         return None
 
-    if "NAME" in anchors and "CREDS" in anchors:
-        x_name, y_hdr = anchors["NAME"]
-        x_creds, _ = anchors["CREDS"]
-        table_w = (x_creds - x_name) / 0.693
-        x_left = x_name - 0.171 * table_w
-    elif "ULTIMATE" in anchors and "CREDS" in anchors:
-        x_ult, y_hdr = anchors["ULTIMATE"]
-        x_creds, _ = anchors["CREDS"]
-        table_w = (x_creds - x_ult) / 0.445
-        x_left = x_ult - 0.419 * table_w
-    else:
-        return None
+    x_left = box["x_left"]
+    table_w = box["table_w"]
+    row_h = box["row_h"]
+    y_top0 = box["y_top0"]
+    y_bot0 = box["y_bot0"]
+    y_hdr = box["y_hdr"]
 
-    row_h = 0.04045 * table_w
-    x_ult_c = anchors["ULTIMATE"][0] if "ULTIMATE" in anchors else x_left + 0.419 * table_w
-    x_kda_c = anchors["KDA"][0] if "KDA" in anchors else x_left + 0.562 * table_w
-    x_load_c = anchors["LOADOUT"][0] if "LOADOUT" in anchors else x_left + 0.721 * table_w
-    x_cred_c = anchors["CREDS"][0] if "CREDS" in anchors else x_left + 0.864 * table_w
-
-    y_table_top = max(0, int(y_hdr - row_h * 0.6))
-    y_table_bot = min(frame.shape[0], int(y_hdr + row_h * 12.8))
-    x_table_l = max(0, int(x_left))
-    x_table_r = min(frame.shape[1], int(x_left + table_w * 1.02))
-    table_crop = frame[y_table_top:y_table_bot, x_table_l:x_table_r]
-    full_res, _ = ocr(table_crop)
-
-    ocr_tokens: list[tuple[float, float, str]] = []
-    for box, txt, score in (full_res or []):
-        if score < 0.45:
-            continue
-        cx = x_table_l + sum(p[0] for p in box) / 4.0
-        cy = y_table_top + sum(p[1] for p in box) / 4.0
-        ocr_tokens.append((cx, cy, str(txt).strip()))
-
-    def tokens_in_box(x1: float, y1: float, x2: float, y2: float) -> str:
-        hits = [(cx, txt) for cx, cy, txt in ocr_tokens if x1 <= cx <= x2 and y1 <= cy <= y2]
-        hits.sort(key=lambda t: t[0])
-        return " ".join(t[1] for t in hits).strip()
-
-    top_ys = [y_hdr + (0.95 + i * 1.00) * row_h for i in range(5)]
-    bot_ys = [y_hdr + (7.74 + i * 1.00) * row_h for i in range(5)]
-    y_top_score = y_hdr + 5.88 * row_h
-    y_bot_score = y_hdr + 6.76 * row_h
+    top_ys = [y_top0 + (i + 0.5) * row_h for i in range(5)]
+    bot_ys = [y_bot0 + (i + 0.5) * row_h for i in range(5)]
+    y_top_score = y_top0 + 5.0 * row_h + 0.52 * row_h
+    y_bot_score = y_bot0 - 0.52 * row_h
 
     canvas = frame.copy() if debug_out is not None else None
 
@@ -1225,28 +1395,25 @@ def parse_valorant_tab_frame(
             cv2.putText(canvas, label, (int(x1), max(12, int(y1) - 2)), cv2.FONT_HERSHEY_SIMPLEX, 0.35, color, 1, cv2.LINE_AA)
 
     def read_side_and_score(yc: float) -> tuple[str | None, int | None]:
-        sx1, sx2 = x_left + 0.055 * table_w, x_left + 0.114 * table_w
-        nx1, nx2 = x_left + 0.112 * table_w, x_left + 0.168 * table_w
-        sy1, sy2 = yc - 0.42 * row_h, yc + 0.42 * row_h
-        side_txt = tokens_in_box(sx1, sy1, sx2, sy2).upper()
+        sy1, sy2 = int(yc - 0.42 * row_h), int(yc + 0.42 * row_h)
+        side_crop = safe_crop(frame, int(x_left + 0.004 * table_w), sy1, int(x_left + 0.056 * table_w), sy2)
+        side_txt = rec_cell_fast(ocr, side_crop, target_h=30, tight=False).upper()
         side = "ATK" if "ATK" in side_txt else ("DEF" if "DEF" in side_txt else None)
-        scr_txt = tokens_in_box(nx1, sy1, nx2, sy2)
-        m = DIGITS_RE.search(scr_txt)
-        score = int(m.group(0)) if m and int(m.group(0)) <= 50 else None
-        if score is None:
-            score = ocr_single_digit_or_int(
-                ocr, safe_crop(frame, int(nx1), int(sy1), int(nx2), int(sy2)), max_val=50, colored_text=True
-            )
+        scr_crop = safe_crop(frame, int(x_left + 0.056 * table_w), sy1, int(x_left + 0.112 * table_w), sy2)
+        score = rec_digit_fast(ocr, scr_crop, max_val=50)
         return side, score
 
     left_side, ocr_left_score = read_side_and_score(y_top_score)
     right_side, ocr_right_score = read_side_and_score(y_bot_score)
 
     # Read & Double-Check Round History Timeline directly from TAB middle strip!
+    # Note: timeline expects legacy x_left shifted by -0.058*table_w (spike badge margin)
+    tl_x_left = x_left - 0.058 * table_w
+    tl_table_w = table_w / 0.942
     round_history, left_score, right_score, double_verified = parse_tab_round_history(
         frame,
-        x_left,
-        table_w,
+        tl_x_left,
+        tl_table_w,
         y_top_score,
         y_bot_score,
         row_h,
@@ -1256,57 +1423,68 @@ def parse_valorant_tab_frame(
         ocr_right_score,
     )
 
-    if canvas is not None:
-        for entry in round_history:
-            rn = entry["roundNumber"]
-            cx_r = (
-                x_left + (0.1722 + (rn - 1) * 0.02595) * table_w
-                if rn <= 12
-                else x_left + (0.5190 + (rn - 13) * 0.02595) * table_w
-            )
-            yc_r = y_top_score if entry["winner"] == "left" else y_bot_score
-            col_r = (80, 255, 160) if entry["winner"] == "left" else (80, 90, 255)
-            mark(
-                cx_r - 0.011 * table_w,
-                yc_r - 0.34 * row_h,
-                cx_r + 0.011 * table_w,
-                yc_r + 0.34 * row_h,
-                col_r,
-                f"R{rn}:{entry['winType'][:3]}",
-            )
-
     players_out: list[dict[str, Any]] = []
     active_counts = {"L": 0, "R": 0}
     spike_holder_name: str | None = None
 
     for prefix, row_ys in (("L", top_ys), ("R", bot_ys)):
+        # Pre-compute per-team row brightness & loadout presence for 10/10 Dead vs Alive detection!
+        row_vs: list[float] = []
+        row_lds: list[float] = []
+        for yc in row_ys:
+            ry1, ry2 = int(yc - 0.38 * row_h), int(yc + 0.38 * row_h)
+            strip = safe_crop(frame, int(x_left + 0.08 * table_w), ry1, int(x_left + 0.33 * table_w), ry2)
+            sv = float(cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)[:, :, 2].mean()) if strip.size > 0 else 0.0
+            loadout = safe_crop(frame, int(x_left + 0.64 * table_w), ry1, int(x_left + 0.80 * table_w), ry2)
+            if loadout.size > 0:
+                lg = cv2.cvtColor(loadout, cv2.COLOR_BGR2GRAY)
+                bg_v = float(np.median(lg))
+                ld = float(np.mean(lg > max(bg_v + 28.0, 70.0)))
+            else:
+                ld = 0.0
+            row_vs.append(sv)
+            row_lds.append(ld)
+        max_team_v = max(row_vs) if row_vs else 1.0
+
         for idx, yc in enumerate(row_ys):
             pid = f"{prefix}{idx + 1}"
-            y1 = yc - 0.45 * row_h
-            y2 = yc + 0.45 * row_h
+            y1 = int(yc - 0.42 * row_h)
+            y2 = int(yc + 0.42 * row_h)
 
-            sp_x1, sp_x2 = x_left + 0.008 * table_w, x_left + 0.056 * table_w
-            has_spike = detect_spike_carrier_badge(
-                safe_crop(frame, int(sp_x1), int(y1), int(sp_x2), int(y2))
-            )
+            # Spike badge sits immediately left of the portrait column!
+            sp_x1, sp_x2 = int(x_left - 0.056 * table_w), int(x_left - 0.002 * table_w)
+            has_spike = detect_spike_carrier_badge(safe_crop(frame, sp_x1, y1, sp_x2, y2))
 
-            p_cx = x_left + 0.080 * table_w
-            p_half = 0.56 * row_h
+            # Dead vs Alive: dead rows have empty loadout (ld < 0.015) AND dimmed strip brightness!
+            sv = row_vs[idx]
+            ld = row_lds[idx]
+            is_alive = (ld >= 0.015) or (sv >= max_team_v * 0.84 and sv >= 34.0)
+
+            p_cx = x_left + 0.022 * table_w
+            p_half = 0.46 * row_h
             portrait_crop = safe_crop(
                 frame, int(p_cx - p_half), int(yc - p_half), int(p_cx + p_half), int(yc + p_half)
             )
-            agent_uid, agent_name, _agent_conf = templates.match_agent_tab(portrait_crop)
-            is_alive = detect_tab_portrait_alive(portrait_crop)
+            agent_uid, agent_name, agent_conf = templates.match_agent_tab(portrait_crop)
+            if (not agent_uid or agent_conf < 0.38) and portrait_crop.size > 0:
+                # LAB-normalize dimmed dead-row portraits so agent still matches cleanly
+                norm_p = _boost_lab_crop(portrait_crop, target_h=46, tight=False)
+                uid2, nm2, conf2 = templates.match_agent_tab(norm_p)
+                if uid2 and conf2 > agent_conf:
+                    agent_uid, agent_name, agent_conf = uid2, nm2, conf2
 
-            nm_x1, nm_x2 = x_left + 0.115 * table_w, x_ult_c - 0.065 * table_w
-            raw_name = tokens_in_box(nm_x1, y1, nm_x2, y2)
+            nm_crop = safe_crop(frame, int(x_left + 0.085 * table_w), y1, int(x_left + 0.335 * table_w), y2)
+            raw_name = rec_cell_fast(ocr, nm_crop, target_h=36, tight=True)
+            # Filter tiny OCR noise like "." or "a"
+            if len(raw_name) <= 1:
+                raw_name = ""
 
             if raw_name:
                 by_name_uid, by_name_label = templates.lookup_agent_by_name(raw_name)
                 if by_name_uid:
                     agent_uid, agent_name = by_name_uid, by_name_label
 
-            row_active = bool(agent_uid or len(raw_name) >= 2)
+            row_active = bool(agent_uid or len(raw_name) >= 2 or sv >= 18.0)
             if not row_active:
                 players_out.append({"id": pid, "active": False, "hasSpike": False})
                 continue
@@ -1315,54 +1493,25 @@ def parse_valorant_tab_frame(
             if has_spike:
                 spike_holder_name = raw_name or agent_name or pid
 
-            u_x1, u_x2 = x_ult_c - 0.062 * table_w, x_ult_c + 0.062 * table_w
-            ult_ready, ult_pts, ult_max = parse_ult_string(tokens_in_box(u_x1, y1, u_x2, y2))
-            if not ult_ready and ult_pts is None:
-                ult_hi = ocr_cell_text(
-                    ocr, safe_crop(frame, int(u_x1), int(y1), int(u_x2), int(y2)), scale=2.6
-                )
-                ult_ready, ult_pts, ult_max = parse_ult_string(ult_hi)
+            ult_crop = safe_crop(frame, int(x_left + 0.348 * table_w), y1, int(x_left + 0.440 * table_w), y2)
+            ult_ready, ult_pts, ult_max = parse_ult_string(rec_cell_fast(ocr, ult_crop, target_h=36, tight=True))
 
-            k_x1, k_x2 = x_kda_c - 0.072 * table_w, x_kda_c - 0.022 * table_w
-            d_x1, d_x2 = x_kda_c - 0.024 * table_w, x_kda_c + 0.024 * table_w
-            a_x1, a_x2 = x_kda_c + 0.022 * table_w, x_kda_c + 0.072 * table_w
+            k_val = rec_digit_fast(ocr, safe_crop(frame, int(x_left + 0.472 * table_w), y1, int(x_left + 0.520 * table_w), y2))
+            d_val = rec_digit_fast(ocr, safe_crop(frame, int(x_left + 0.528 * table_w), y1, int(x_left + 0.576 * table_w), y2))
+            a_val = rec_digit_fast(ocr, safe_crop(frame, int(x_left + 0.584 * table_w), y1, int(x_left + 0.632 * table_w), y2))
 
-            def extract_stat_cell(cx1: float, cx2: float) -> int | None:
-                t = (
-                    tokens_in_box(cx1, y1, cx2, y2)
-                    .replace("O", "0")
-                    .replace("D", "0")
-                    .replace("I", "1")
-                    .replace("l", "1")
-                )
-                m = DIGITS_RE.search(t)
-                if m and int(m.group(0)) <= 99:
-                    return int(m.group(0))
-                return ocr_single_digit_or_int(
-                    ocr, safe_crop(frame, int(cx1), int(y1), int(cx2), int(y2))
-                )
+            w_x1, w_x2 = int(x_left + 0.638 * table_w), int(x_left + 0.772 * table_w)
+            sh_x1, sh_x2 = int(x_left + 0.772 * table_w), int(x_left + 0.822 * table_w)
+            if is_alive:
+                wpn_uid, wpn_name, _ = templates.match_weapon(safe_crop(frame, w_x1, y1, w_x2, y2))
+                armor = detect_armor_tier(safe_crop(frame, sh_x1, y1, sh_x2, y2))
+            else:
+                wpn_uid, wpn_name, armor = None, None, 0
 
-            k_val = extract_stat_cell(k_x1, k_x2)
-            d_val = extract_stat_cell(d_x1, d_x2)
-            a_val = extract_stat_cell(a_x1, a_x2)
+            cr_crop = safe_crop(frame, int(x_left + 0.858 * table_w), y1, int(x_left + 0.935 * table_w), y2)
+            credits = parse_credits_string(rec_cell_fast(ocr, cr_crop, target_h=36, tight=True))
 
-            w_x1, w_x2 = x_load_c - 0.088 * table_w, x_load_c + 0.045 * table_w
-            sh_x1, sh_x2 = x_load_c + 0.045 * table_w, x_load_c + 0.095 * table_w
-            wpn_uid, wpn_name, _ = templates.match_weapon(
-                safe_crop(frame, int(w_x1), int(y1), int(w_x2), int(y2))
-            )
-            armor = detect_armor_tier(
-                safe_crop(frame, int(sh_x1), int(y1), int(sh_x2), int(y2))
-            )
-
-            c_x1, c_x2 = x_cred_c - 0.056 * table_w, x_cred_c + 0.046 * table_w
-            credits = parse_credits_string(tokens_in_box(c_x1, y1, c_x2, y2))
-            if credits is None:
-                credits = parse_credits_string(
-                    ocr_cell_text(ocr, safe_crop(frame, int(c_x1), int(y1), int(c_x2), int(y2)), scale=2.0)
-                )
-
-            mark(p_cx - p_half, yc - p_half, p_cx + p_half, yc + p_half, (80, 255, 140), agent_name or "")
+            mark(p_cx - p_half, yc - p_half, p_cx + p_half, yc + p_half, (80, 255, 140) if is_alive else (120, 120, 120), agent_name or "")
             mark(w_x1, y1, w_x2, y2, (255, 255, 255), wpn_name or "")
 
             patch: dict[str, Any] = {
@@ -1475,7 +1624,7 @@ def _ocr_single_score_digit(roi: np.ndarray, ocr: RapidOCR) -> int | None:
     _, mask = cv2.threshold(up, 165, 255, cv2.THRESH_BINARY)
     inv = 255 - mask
     padded = cv2.copyMakeBorder(inv, 14, 14, 18, 18, cv2.BORDER_CONSTANT, value=255)
-    res, _ = ocr(padded)
+    res, _ = safe_ocr(ocr, padded)
     for item in (res or []):
         if len(item) < 2:
             continue
@@ -1524,77 +1673,84 @@ def parse_ingame_top_clock(
     )
     spike_planted = red_ratio >= 0.12
 
-    up_scale = 1.8
-    up = cv2.resize(strip, None, fx=up_scale, fy=up_scale, interpolation=cv2.INTER_CUBIC)
-    up_h, up_w = up.shape[:2]
-    res, _ = ocr(up)
-    if not res and not spike_planted:
-        return None
+    # Fast path for standard 16:9 full-screen frames: 3 fixed rec-only crops (~120ms vs 16,000ms det CNN!)
+    clock_match = None
+    round_match = None
+    top_left_score: int | None = None
+    top_right_score: int | None = None
+    buy_banner_txt = ""
 
-    joined = " ".join(str(item[1]) for item in (res or []) if len(item) >= 2)
-    clock_match = CLOCK_RE.search(joined)
-    round_match = ROUND_RE.search(joined)
-
-    # 2. Extract Left & Right Live Match Scores from top-HUD bounding boxes (left & right of center clock)
-    left_candidates: list[tuple[float, int]] = []
-    right_candidates: list[tuple[float, int]] = []
-    center_x = up_w * 0.50
-    for item in (res or []):
-        if len(item) < 2:
-            continue
-        box = item[0]
-        raw_txt = str(item[1]).strip()
-        if ":" in raw_txt or "ROUND" in raw_txt.upper():
-            continue
-        norm_txt = raw_txt.replace("O", "0").replace("o", "0").replace("I", "1").replace("l", "1")
-        if not norm_txt.isdigit():
-            continue
-        val = int(norm_txt)
-        if not (0 <= val <= 50):
-            continue
-        xs = [pt[0] for pt in box]
-        ys = [pt[1] for pt in box]
-        cx = sum(xs) / max(1, len(xs))
-        box_h = max(ys) - min(ys)
-        # Scores sit strictly left (0.12..0.44) or right (0.56..0.88) of the center clock and are large numerals
-        if box_h < up_h * 0.14:
-            continue
-        if up_w * 0.10 <= cx <= up_w * 0.44:
-            left_candidates.append((abs(cx - center_x), val))
-        elif up_w * 0.56 <= cx <= up_w * 0.90:
-            right_candidates.append((abs(cx - center_x), val))
-
-    # Pick the numeral closest to the center clock on each wing
-    top_left_score: int | None = min(left_candidates, key=lambda t: t[0])[1] if left_candidates else None
-    top_right_score: int | None = min(right_candidates, key=lambda t: t[0])[1] if right_candidates else None
-
-    # Fallback high-contrast targeted crop if either wing missed (e.g. thin single digit "1")
-    score_y1 = int(0.06 * h) if is_cropped_banner else int(0.008 * h)
-    score_y2 = int(0.78 * h) if is_cropped_banner else int(0.072 * h)
-    if (clock_match or spike_planted) and top_left_score is None:
-        l_roi = safe_crop(frame, int(0.415 * w), score_y1, int(0.472 * w), score_y2)
-        top_left_score = _ocr_single_score_digit(l_roi, ocr)
-    if (clock_match or spike_planted) and top_right_score is None:
-        r_roi = safe_crop(frame, int(0.528 * w), score_y1, int(0.585 * w), score_y2)
-        top_right_score = _ocr_single_score_digit(r_roi, ocr)
-
-    if top_left_score is not None and top_right_score is not None:
-        top_left_score, top_right_score = clamp_valorant_scores(
-            top_left_score, top_right_score
-        )
-
-    # 3. Check Valorant's Buy Phase banner ("BUY PHASE" / "FASE BELI" / "SHOP")
-    buy_banner_txt = joined.upper()
-    if not is_cropped_banner and clock_match:
-        mins, secs = int(clock_match.group(1)), int(clock_match.group(2))
-        total_sec = mins * 60 + secs
-        if total_sec <= 45:
-            upper_mid = safe_crop(frame, int(0.34 * w), int(0.09 * h), int(0.66 * w), int(0.25 * h))
-            if upper_mid.size > 0:
-                b_res, _ = ocr(upper_mid)
-                buy_banner_txt += " " + " ".join(
-                    str(item[1]).upper() for item in (b_res or []) if len(item) >= 2
+    if not is_cropped_banner:
+        clk_roi = safe_crop(frame, int(0.472 * w), int(0.015 * h), int(0.528 * w), int(0.068 * h))
+        clk_txt = rec_cell_fast(ocr, clk_roi, target_h=40, tight=True)
+        clock_match = CLOCK_RE.search(clk_txt)
+        if clock_match or spike_planted:
+            l_roi = safe_crop(frame, int(0.415 * w), int(0.014 * h), int(0.464 * w), int(0.068 * h))
+            r_roi = safe_crop(frame, int(0.536 * w), int(0.014 * h), int(0.585 * w), int(0.068 * h))
+            top_left_score = rec_digit_fast(ocr, l_roi, max_val=50)
+            top_right_score = rec_digit_fast(ocr, r_roi, max_val=50)
+            if top_left_score is not None and top_right_score is not None:
+                top_left_score, top_right_score = clamp_valorant_scores(
+                    top_left_score, top_right_score
                 )
+        elif not spike_planted:
+            return None
+    else:
+        up_scale = 1.8
+        up = cv2.resize(strip, None, fx=up_scale, fy=up_scale, interpolation=cv2.INTER_CUBIC)
+        up_h, up_w = up.shape[:2]
+        res, _ = safe_ocr(ocr, up)
+        if not res and not spike_planted:
+            return None
+
+        joined = " ".join(str(item[1]) for item in (res or []) if len(item) >= 2)
+        clock_match = CLOCK_RE.search(joined)
+        round_match = ROUND_RE.search(joined)
+        buy_banner_txt = joined.upper()
+
+        left_candidates: list[tuple[float, int]] = []
+        right_candidates: list[tuple[float, int]] = []
+        center_x = up_w * 0.50
+        for item in (res or []):
+            if len(item) < 2:
+                continue
+            box = item[0]
+            raw_txt = str(item[1]).strip()
+            if ":" in raw_txt or "ROUND" in raw_txt.upper():
+                continue
+            norm_txt = raw_txt.replace("O", "0").replace("o", "0").replace("I", "1").replace("l", "1")
+            if not norm_txt.isdigit():
+                continue
+            val = int(norm_txt)
+            if not (0 <= val <= 50):
+                continue
+            xs = [pt[0] for pt in box]
+            ys = [pt[1] for pt in box]
+            cx = sum(xs) / max(1, len(xs))
+            box_h = max(ys) - min(ys)
+            if box_h < up_h * 0.14:
+                continue
+            if up_w * 0.10 <= cx <= up_w * 0.44:
+                left_candidates.append((abs(cx - center_x), val))
+            elif up_w * 0.56 <= cx <= up_w * 0.90:
+                right_candidates.append((abs(cx - center_x), val))
+
+        top_left_score = min(left_candidates, key=lambda t: t[0])[1] if left_candidates else None
+        top_right_score = min(right_candidates, key=lambda t: t[0])[1] if right_candidates else None
+
+        score_y1 = int(0.06 * h)
+        score_y2 = int(0.78 * h)
+        if (clock_match or spike_planted) and top_left_score is None:
+            l_roi = safe_crop(frame, int(0.415 * w), score_y1, int(0.472 * w), score_y2)
+            top_left_score = _ocr_single_score_digit(l_roi, ocr)
+        if (clock_match or spike_planted) and top_right_score is None:
+            r_roi = safe_crop(frame, int(0.528 * w), score_y1, int(0.585 * w), score_y2)
+            top_right_score = _ocr_single_score_digit(r_roi, ocr)
+
+        if top_left_score is not None and top_right_score is not None:
+            top_left_score, top_right_score = clamp_valorant_scores(
+                top_left_score, top_right_score
+            )
 
     payload: dict[str, Any] = {
         "source": "clock-auto-vision",
@@ -1727,7 +1883,7 @@ def parse_killfeed_frame(
 
     scale = 3 if rh < 240 else 2
     up = cv2.resize(roi, (rw * scale, rh * scale), interpolation=cv2.INTER_CUBIC)
-    res, _ = ocr(up)
+    res, _ = safe_ocr(ocr, up)
     if not res:
         return []
 
@@ -1964,7 +2120,8 @@ def build_frame_source(args: argparse.Namespace) -> FrameSource:
 
 
 def run_engine(args: argparse.Namespace) -> int:
-    ocr = RapidOCR()
+    # Disable 180-deg angle classifier (Valorant HUD is always upright) & cap ONNX threads to prevent fighting Valorant CPU!
+    ocr = RapidOCR(use_cls=False, intra_op_num_threads=2, inter_op_num_threads=1)
     api_key = (args.key or os.environ.get("OBS_ACCESS_KEY") or "").strip()
     auth_headers = {"X-Overlay-Key": api_key} if api_key else {}
     templates = ValorantTemplateLibrary(args.server, api_key=api_key)
@@ -2073,6 +2230,7 @@ def run_engine(args: argparse.Namespace) -> int:
     print("  3. In-Game Buy Phase & Round Countdown Clock (with glitch filter & pause freeze)")
     print("  4. In-Game Top-Right Killfeed OCR (Live K/D, Alive/Dead & Weapon updates without TAB!)")
 
+    last_pick_check_at = 0.0
     try:
         while True:
             t0 = time.perf_counter()
@@ -2080,199 +2238,182 @@ def run_engine(args: argparse.Namespace) -> int:
             now = time.time()
 
             if frame is not None:
-                # 1. Check TAB Scoreboard first (fast upper-60% check)
+                # 1. Check TAB Scoreboard first (1ms OpenCV gate + ~2.2s full rec-only when TAB is open!)
                 tab_data = parse_valorant_tab_frame(frame, ocr, templates)
                 if tab_data:
                     double_ok = bool(tab_data.pop("_doubleVerified", False))
                     tab_data["source"] = f"tab-{args.mode}"
                     ser = json.dumps(tab_data, sort_keys=True)
-                    # DOUBLE-CHECK RULE:
-                    # - If Score OCR == Round History timeline count (double_ok=True), push immediately!
-                    # - Otherwise require 2 consecutive identical frames to reject smoke/flashbang noise!
-                    tab_sig = json.dumps(
-                        {
-                            "ls": tab_data.get("leftScore"),
-                            "rs": tab_data.get("rightScore"),
-                            "rh": tab_data.get("roundHistory"),
-                        },
-                        sort_keys=True,
-                    )
-                    confirmed = double_ok or (tab_sig == pending_tab_sig)
-                    pending_tab_sig = tab_sig
-                    if confirmed and (ser != last_tab_json or (now - last_sent_at) >= 2.0):
+                    # Push immediately when TAB is clearly read (<=2.5s latency!) so dead/KDA/ult updates hit OBS right away!
+                    active_total = int(tab_data.get("leftActiveCount", 0)) + int(tab_data.get("rightActiveCount", 0))
+                    confirmed = double_ok or active_total >= 4
+                    if confirmed and (ser != last_tab_json or (now - last_sent_at) >= 1.8):
                         try:
                             r = session.post(ingame_endpoint, json=tab_data, timeout=2.0)
                             if r.ok:
                                 last_tab_json = ser
                                 last_sent_at = now
-                                print(f"[TAB] {tab_data['statusNote']}")
+                                print(f"[TAB] {tab_data['statusNote']} ({(time.perf_counter()-t0)*1000:.0f}ms)")
                         except requests.RequestException:
                             pass
                 else:
-                    # 2. Check Agent Select screen (fast top strip check before full parse)
-                    h, w = frame.shape[:2]
-                    top_bar_crop = frame[0 : int(h * 0.13), :]
-                    top_res, _ = ocr(top_bar_crop)
-                    top_joined = " ".join(
-                        str(item[1]).upper() for item in (top_res or []) if len(item) >= 2
+                    # 2. Fast In-Game Live Clock / Score / Spike (~120ms!) + Top-Right Killfeed (~2ms when idle!)
+                    prev_phase, prev_sec = last_clock_val
+                    clock_data = parse_ingame_top_clock(
+                        frame, ocr, prev_phase=prev_phase, prev_sec=prev_sec
                     )
+                    if clock_data:
+                        cur_phase = clock_data.get("phase")
+                        cur_sec = clock_data.get("roundTimerSeconds")
 
-                    if "DEFEND" in top_joined and "ATTACK" in top_joined:
-                        pick_data = parse_agent_select_frame(frame, ocr, templates)
-                        if pick_data:
-                            pick_data["source"] = f"pick-{args.mode}"
-                            # 2-frame double-check on Agent picks to prevent single-frame hover flicker
-                            pick_sig = json.dumps(
-                                [
-                                    (p["id"], p.get("agentId"), p.get("pickStatus"))
-                                    for p in pick_data.get("players", [])
-                                ],
-                                sort_keys=True,
-                            )
-                            pick_confirmed = (not last_pick_json) or (pick_sig == pending_pick_sig)
-                            pending_pick_sig = pick_sig
-                            ser = json.dumps(pick_data, sort_keys=True)
-                            if pick_confirmed and (ser != last_pick_json or (now - last_sent_at) >= 1.5):
-                                try:
-                                    r = session.post(pick_endpoint, json=pick_data, timeout=2.0)
-                                    if r.ok:
-                                        last_pick_json = ser
-                                        last_sent_at = now
-                                        print(f"[PICK] {pick_data['statusNote']}")
-                                except requests.RequestException:
-                                    pass
-                    else:
-                        # 3. Sync live In-Game Buy Phase / Round Countdown Clock!
-                        prev_phase, prev_sec = last_clock_val
-                        clock_data = parse_ingame_top_clock(
-                            frame, ocr, prev_phase=prev_phase, prev_sec=prev_sec
-                        )
-                        if clock_data:
-                            cur_phase = clock_data.get("phase")
-                            cur_sec = clock_data.get("roundTimerSeconds")
+                        # 1) 2-frame Spike debounce: prevent flashing crimson pulses from falsely dropping out of Spike phase
+                        if prev_phase == "spike" and cur_phase != "spike":
+                            spike_miss_streak += 1
+                            if spike_miss_streak < 2:
+                                cur_phase = "spike"
+                                clock_data["phase"] = "spike"
+                                clock_data["spikePlanted"] = True
+                                clock_data["showTabOverview"] = False
+                        else:
+                            spike_miss_streak = 0
 
-                            # 1) 2-frame Spike debounce: prevent flashing crimson pulses from falsely dropping out of Spike phase
-                            if prev_phase == "spike" and cur_phase != "spike":
-                                spike_miss_streak += 1
-                                if spike_miss_streak < 2:
-                                    cur_phase = "spike"
-                                    clock_data["phase"] = "spike"
-                                    clock_data["spikePlanted"] = True
-                                    clock_data["showTabOverview"] = False
-                            else:
-                                spike_miss_streak = 0
-
-                            # 2) 2-frame Consensus on Live Top-HUD Score (plus non-fighting manual override!)
-                            raw_ls = clock_data.pop("leftScore", None)
-                            raw_rs = clock_data.pop("rightScore", None)
-                            score_changed = False
-                            if raw_ls is not None and raw_rs is not None:
-                                cand_score = (int(raw_ls), int(raw_rs))
-                                if cand_score != last_top_score:
-                                    if pending_top_score == cand_score:
-                                        # Confirmed across 2 consecutive frames!
-                                        clock_data["leftScore"] = cand_score[0]
-                                        clock_data["rightScore"] = cand_score[1]
-                                        last_top_score = cand_score
-                                        pending_top_score = None
-                                        score_changed = True
-                                    else:
-                                        pending_top_score = cand_score
-                                else:
+                        # 2) 2-frame Consensus on Live Top-HUD Score (plus non-fighting manual override!)
+                        raw_ls = clock_data.pop("leftScore", None)
+                        raw_rs = clock_data.pop("rightScore", None)
+                        score_changed = False
+                        if raw_ls is not None and raw_rs is not None:
+                            cand_score = (int(raw_ls), int(raw_rs))
+                            if cand_score != last_top_score:
+                                if pending_top_score == cand_score:
+                                    clock_data["leftScore"] = cand_score[0]
+                                    clock_data["rightScore"] = cand_score[1]
+                                    last_top_score = cand_score
                                     pending_top_score = None
-
-                            # 3) Double-check large unexpected clock jumps (>= 6s within same phase) across 2 frames
-                            valid_transition = (
-                                prev_phase != cur_phase
-                                or prev_sec is None
-                                or cur_sec is None
-                                or (0 <= (prev_sec - cur_sec) <= 5)
-                                or (cur_sec >= 90 and prev_sec <= 10)
-                                or (25 <= cur_sec <= 45 and prev_sec <= 5)
-                            )
-                            if not valid_transition and not score_changed:
-                                if pending_clock_jump != (cur_phase, cur_sec):
-                                    pending_clock_jump = (cur_phase, cur_sec)
-                                    clock_data = None
+                                    score_changed = True
                                 else:
-                                    pending_clock_jump = (None, None)
+                                    pending_top_score = cand_score
+                            else:
+                                pending_top_score = None
+
+                        # 3) Double-check large unexpected clock jumps (>= 6s within same phase) across 2 frames
+                        valid_transition = (
+                            prev_phase != cur_phase
+                            or prev_sec is None
+                            or cur_sec is None
+                            or (0 <= (prev_sec - cur_sec) <= 5)
+                            or (cur_sec >= 90 and prev_sec <= 10)
+                            or (25 <= cur_sec <= 45 and prev_sec <= 5)
+                        )
+                        if not valid_transition and not score_changed:
+                            if pending_clock_jump != (cur_phase, cur_sec):
+                                pending_clock_jump = (cur_phase, cur_sec)
+                                clock_data = None
                             else:
                                 pending_clock_jump = (None, None)
+                        else:
+                            pending_clock_jump = (None, None)
 
-                        if clock_data and isinstance(clock_data.get("roundNumber"), int):
-                            last_known_round = int(clock_data["roundNumber"])
-                        if clock_data and clock_data.get("phase") == "buy":
-                            killfeed_tracker.reset_for_round(last_known_round)
+                    if clock_data and isinstance(clock_data.get("roundNumber"), int):
+                        last_known_round = int(clock_data["roundNumber"])
+                    if clock_data and clock_data.get("phase") == "buy":
+                        killfeed_tracker.reset_for_round(last_known_round)
 
-                        # 4. Passive Top-Right Killfeed OCR (works continuously even when TAB is NOT held!)
-                        raw_kf = parse_killfeed_frame(frame, ocr, templates)
-                        new_kf_events = killfeed_tracker.update(
-                            raw_kf, now, last_known_round
+                    # 3. Passive Top-Right Killfeed OCR (works continuously even when TAB is NOT held!)
+                    raw_kf = parse_killfeed_frame(frame, ocr, templates)
+                    new_kf_events = killfeed_tracker.update(
+                        raw_kf, now, last_known_round
+                    )
+
+                    if clock_data or new_kf_events:
+                        send_payload: dict[str, Any] = dict(clock_data or {})
+                        cur_phase = send_payload.get("phase")
+                        cur_sec = send_payload.get("roundTimerSeconds")
+                        if cur_sec is not None and prev_sec == cur_sec:
+                            same_sec_streak += 1
+                        else:
+                            same_sec_streak = 0
+
+                        is_paused = (
+                            cur_sec is not None
+                            and cur_sec > 0
+                            and same_sec_streak >= 3
+                            and (now - last_clock_ts) >= 2.0
                         )
+                        if is_paused:
+                            send_payload["timerPaused"] = True
 
-                        if clock_data or new_kf_events:
-                            send_payload: dict[str, Any] = dict(clock_data or {})
-                            cur_phase = send_payload.get("phase")
-                            cur_sec = send_payload.get("roundTimerSeconds")
-                            if cur_sec is not None and prev_sec == cur_sec:
-                                same_sec_streak += 1
-                            else:
-                                same_sec_streak = 0
-
-                            # Detect tactical timeout / match pause when game clock freezes >= 2s
-                            is_paused = (
-                                cur_sec is not None
-                                and cur_sec > 0
-                                and same_sec_streak >= 3
-                                and (now - last_clock_ts) >= 2.0
+                        elapsed_since = max(0.0, now - last_clock_ts)
+                        predicted_sec = (
+                            max(0, round(prev_sec - elapsed_since))
+                            if prev_sec is not None and not is_paused
+                            else None
+                        )
+                        drifted = (
+                            prev_phase != cur_phase
+                            or predicted_sec is None
+                            or cur_sec is None
+                            or abs(cur_sec - predicted_sec) >= 1
+                            or is_paused
+                            or ("leftScore" in send_payload)
+                            or bool(new_kf_events)
+                        )
+                        if prev_phase == cur_phase and "leftScore" not in send_payload:
+                            send_payload.pop("showTabOverview", None)
+                        if new_kf_events:
+                            send_payload["killEvents"] = new_kf_events
+                            kf_summary = ", ".join(
+                                f"{e.get('killerName') or e.get('killerAgentName') or '?'} -> {e.get('victimName') or e.get('victimAgentName') or '?'}"
+                                for e in new_kf_events
                             )
-                            if is_paused:
-                                send_payload["timerPaused"] = True
-
-                            # Predict where the OBS overlay timer currently is to avoid jitter
-                            elapsed_since = max(0.0, now - last_clock_ts)
-                            predicted_sec = (
-                                max(0, round(prev_sec - elapsed_since))
-                                if prev_sec is not None and not is_paused
-                                else None
-                            )
-                            drifted = (
-                                prev_phase != cur_phase
-                                or predicted_sec is None
-                                or cur_sec is None
-                                or abs(cur_sec - predicted_sec) >= 1
-                                or is_paused
-                                or ("leftScore" in send_payload)
-                                or bool(new_kf_events)
-                            )
-                            # Keep heartbeats non-fighting: only send phase/showTabOverview when phase changed!
-                            if prev_phase == cur_phase and "leftScore" not in send_payload:
-                                send_payload.pop("showTabOverview", None)
-                            if new_kf_events:
-                                send_payload["killEvents"] = new_kf_events
-                                kf_summary = ", ".join(
-                                    f"{e.get('killerName') or e.get('killerAgentName') or '?'} -> {e.get('victimName') or e.get('victimAgentName') or '?'}"
-                                    for e in new_kf_events
+                            send_payload["statusNote"] = f"KILLFEED: {kf_summary}"
+                        if drifted or (now - last_sent_at) >= 3.0:
+                            try:
+                                send_payload["source"] = (
+                                    f"killfeed-{args.mode}"
+                                    if new_kf_events
+                                    else f"clock-{args.mode}"
                                 )
-                                send_payload["statusNote"] = f"KILLFEED: {kf_summary}"
-                            if drifted or (now - last_sent_at) >= 3.0:
-                                try:
-                                    send_payload["source"] = (
-                                        f"killfeed-{args.mode}"
-                                        if new_kf_events
-                                        else f"clock-{args.mode}"
-                                    )
-                                    r = session.post(ingame_endpoint, json=send_payload, timeout=1.5)
-                                    if r.ok:
-                                        if clock_data:
-                                            last_clock_val = (cur_phase, cur_sec)
-                                            if prev_sec != cur_sec or prev_phase != cur_phase:
-                                                last_clock_ts = now
-                                        last_sent_at = now
-                                        if new_kf_events:
-                                            print(f"[KILLFEED] {send_payload['statusNote']}")
-                                except requests.RequestException:
-                                    pass
+                                r = session.post(ingame_endpoint, json=send_payload, timeout=1.5)
+                                if r.ok:
+                                    if clock_data:
+                                        last_clock_val = (cur_phase, cur_sec)
+                                        if prev_sec != cur_sec or prev_phase != cur_phase:
+                                            last_clock_ts = now
+                                    last_sent_at = now
+                                    if new_kf_events:
+                                        print(f"[KILLFEED] {send_payload['statusNote']}")
+                            except requests.RequestException:
+                                pass
+                    elif (now - last_pick_check_at) >= 1.5:
+                        # 4. Agent Select check ONLY when not in-game (fast 2-crop rec-only gate ~70ms!)
+                        last_pick_check_at = now
+                        h, w = frame.shape[:2]
+                        hdr_l = rec_cell_fast(ocr, safe_crop(frame, int(0.24 * w), int(0.02 * h), int(0.42 * w), int(0.09 * h)), target_h=36, tight=False).upper()
+                        hdr_r = rec_cell_fast(ocr, safe_crop(frame, int(0.58 * w), int(0.02 * h), int(0.76 * w), int(0.09 * h)), target_h=36, tight=False).upper()
+                        hdr_both = f"{hdr_l} {hdr_r}"
+                        if "DEFEND" in hdr_both and "ATTACK" in hdr_both:
+                            pick_data = parse_agent_select_frame(frame, ocr, templates)
+                            if pick_data:
+                                pick_data["source"] = f"pick-{args.mode}"
+                                pick_sig = json.dumps(
+                                    [
+                                        (p["id"], p.get("agentId"), p.get("pickStatus"))
+                                        for p in pick_data.get("players", [])
+                                    ],
+                                    sort_keys=True,
+                                )
+                                pick_confirmed = (not last_pick_json) or (pick_sig == pending_pick_sig)
+                                pending_pick_sig = pick_sig
+                                ser = json.dumps(pick_data, sort_keys=True)
+                                if pick_confirmed and (ser != last_pick_json or (now - last_sent_at) >= 1.5):
+                                    try:
+                                        r = session.post(pick_endpoint, json=pick_data, timeout=2.0)
+                                        if r.ok:
+                                            last_pick_json = ser
+                                            last_sent_at = now
+                                            print(f"[PICK] {pick_data['statusNote']}")
+                                    except requests.RequestException:
+                                        pass
                         elif (now - last_sent_at) >= 5.0:
                             try:
                                 session.post(
