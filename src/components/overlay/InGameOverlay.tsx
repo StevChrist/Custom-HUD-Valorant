@@ -1010,18 +1010,18 @@ export function InGameOverlay({
             isExiting ? "animate-hud-exit-top" : "animate-hud-drop-top"
           }`}
         >
-          {/* Unified Slim Top Header Ribbon (36px):
-              - TOP-LEFT: Generously Spaced BO1/BO3/BO5 Series Maps (Logo-Only)
-              - TOP-RIGHT BETWEEN SCOREBOARD & SPONSOR: Tournament Name (e.g. CHAMPIONSHIP SERIES)
-              - TOP-RIGHT CORNER: Larger Logo-Only Rotating Sponsor/Tournament Box (74px tall — stays above killfeed!) */}
-          <div className="relative w-full h-[36px] bg-[#070b15]/90 border-b border-white/10 flex items-start justify-between">
-            {/* TOP-LEFT: Generously Spaced Series Map Tracker */}
-            <div className="h-[36px] flex items-center pl-2 max-w-[596px] overflow-hidden">
-              {seriesMaps.map((entry, i) => renderSeriesMapItem(entry, i))}
+          {/* Unified Slim Top Header Ribbon (36px) split into Left & Right wings
+              leaving a 144px transparent center cutout for Valorant's native Clear-HUD Clock & Spike! */}
+          <div className="relative w-full h-[36px] flex items-start justify-between">
+            {/* TOP-LEFT WING: Generously Spaced Series Map Tracker */}
+            <div className="h-[36px] w-[calc(50%-72px)] bg-[#070b15]/90 border-b border-white/10 flex items-center pl-2 overflow-hidden">
+              <div className="flex items-center max-w-[596px] overflow-hidden">
+                {seriesMaps.map((entry, i) => renderSeriesMapItem(entry, i))}
+              </div>
             </div>
 
             {/* TOP-RIGHT WING: Tournament Name (between scoreboard & sponsor) + Larger Sponsor Box */}
-            <div className="flex items-start justify-end">
+            <div className="h-[36px] w-[calc(50%-72px)] bg-[#070b15]/90 border-b border-white/10 flex items-start justify-end">
               {/* Tournament Name cleanly positioned between Center Scoreboard & Sponsor Box */}
               {inGame.eventTitle && (
                 <div className="h-[36px] w-[326px] px-4 flex items-center justify-center overflow-hidden">
@@ -1076,21 +1076,21 @@ export function InGameOverlay({
           </div>
 
           {/* ==========================================================
-              SCULPTED AERODYNAMIC CENTER SCOREBOARD (Multi-Step Angled Wing)
+              SCULPTED AERODYNAMIC CENTER SCOREBOARD WITH CLEAR-HUD CUTOUT
+              Center 144px (x=888..1032, y=24..72) stays 100% TRANSPARENT so
+              Valorant's native Clear-HUD Clock (0:38) & Spike icon shine through!
              ========================================================== */}
           <div className="absolute left-1/2 top-0 -translate-x-1/2 flex flex-col items-center">
             <div className="relative w-[716px] h-[82px] flex items-start justify-center">
-              {/* Main Sculpted Wing Body (Notched angled outer flanges + deeper center round keel!) */}
-              <div
-                className="relative w-full h-[68px] grid grid-cols-[1fr_148px_1fr] items-center overflow-hidden shadow-[0_14px_36px_rgba(0,0,0,0.68)]"
-                style={{
-                  background: `linear-gradient(180deg, ${theme.headerBgFrom} 0%, ${theme.headerBgTo} 100%)`,
-                  clipPath:
-                    "polygon(0 0, 100% 0, calc(100% - 34px) 100%, calc(50% + 92px) 100%, calc(50% + 76px) 84%, calc(50% - 76px) 84%, calc(50% - 92px) 100%, 34px 100%)",
-                }}
-              >
-                {/* Left Team Wing */}
-                <div className="relative h-full flex items-center justify-between pl-12 pr-6 overflow-hidden">
+              <div className="relative w-full h-[68px] grid grid-cols-[1fr_144px_1fr] items-start">
+                {/* Left Team Wing (Flush against left edge of Valorant's native clock box) */}
+                <div
+                  className="relative h-[68px] flex items-center justify-between pl-12 pr-6 overflow-hidden shadow-[0_14px_36px_rgba(0,0,0,0.68)]"
+                  style={{
+                    background: `linear-gradient(180deg, ${theme.headerBgFrom} 0%, ${theme.headerBgTo} 100%)`,
+                    clipPath: "polygon(0 0, 100% 0, 100% 100%, 34px 100%)",
+                  }}
+                >
                   {/* Diagonal Team Color Stage Glow */}
                   <div
                     className="absolute inset-0 pointer-events-none"
@@ -1100,7 +1100,7 @@ export function InGameOverlay({
                   />
                   {/* Bottom Left Glowing Edge Accent */}
                   <div
-                    className="absolute bottom-0 left-7 right-5 h-[3px]"
+                    className="absolute bottom-0 left-7 right-0 h-[3px]"
                     style={{
                       backgroundColor: theme.teamLeftBar,
                       boxShadow: `0 0 12px ${theme.teamLeftBar}`,
@@ -1133,11 +1133,30 @@ export function InGameOverlay({
                   </span>
                 </div>
 
-                {/* Spacer for overlapping deeper center shield */}
-                <div />
+                {/* CENTER CLEAR-HUD CUTOUT (144px wide):
+                    - Top 24px (y=0..24, above Valorant's digits which start at y=30): crisp "ROUND X" header only
+                    - Below y=24: 100% TRANSPARENT so native Valorant Timer & Spike Planted show live with 0ms delay! */}
+                <div className="relative h-[68px] flex flex-col items-center justify-start bg-transparent">
+                  <div
+                    className="w-full h-[24px] flex items-center justify-center bg-[#090d18]/92 border-b border-white/10"
+                    style={{
+                      borderTop: `3px solid ${theme.accentPrimary}`,
+                    }}
+                  >
+                    <span className="font-broadcast font-bold uppercase tracking-[0.22em] text-[10px] leading-none text-white/85">
+                      {`ROUND ${inGame.roundNumber}`}
+                    </span>
+                  </div>
+                </div>
 
-                {/* Right Team Wing (Mirrored) */}
-                <div className="relative h-full flex items-center justify-between pl-6 pr-12 overflow-hidden">
+                {/* Right Team Wing (Mirrored, flush against right edge of Valorant's native clock box) */}
+                <div
+                  className="relative h-[68px] flex items-center justify-between pl-6 pr-12 overflow-hidden shadow-[0_14px_36px_rgba(0,0,0,0.68)]"
+                  style={{
+                    background: `linear-gradient(180deg, ${theme.headerBgFrom} 0%, ${theme.headerBgTo} 100%)`,
+                    clipPath: "polygon(0 0, 100% 0, calc(100% - 34px) 100%, 0 100%)",
+                  }}
+                >
                   <div
                     className="absolute inset-0 pointer-events-none"
                     style={{
@@ -1145,7 +1164,7 @@ export function InGameOverlay({
                     }}
                   />
                   <div
-                    className="absolute bottom-0 left-5 right-7 h-[3px]"
+                    className="absolute bottom-0 left-0 right-7 h-[3px]"
                     style={{
                       backgroundColor: theme.teamRightBar,
                       boxShadow: `0 0 12px ${theme.teamRightBar}`,
@@ -1177,60 +1196,6 @@ export function InGameOverlay({
                     />
                   </div>
                 </div>
-              </div>
-
-              {/* Deeper Sculpted Center Round & Timer Shield (angled trapezoid dipping below wings!) */}
-              <div
-                className="absolute left-1/2 top-0 -translate-x-1/2 w-[176px] h-[78px] flex flex-col items-center justify-center pb-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.75)]"
-                style={{
-                  backgroundColor: isSpike
-                    ? "rgba(185, 24, 42, 0.96)"
-                    : "rgba(9, 13, 24, 0.98)",
-                  clipPath:
-                    "polygon(0 0, 100% 0, calc(100% - 22px) 100%, 22px 100%)",
-                  borderTop: `3px solid ${
-                    isSpike ? "#ff4655" : theme.accentPrimary
-                  }`,
-                }}
-              >
-                {/* Crisp Diagonal Side Accents */}
-                <span
-                  className="font-broadcast font-bold uppercase tracking-[0.2em] text-[10px] leading-none"
-                  style={{
-                    color: isSpike
-                      ? "#FFFFFF"
-                      : isBuy
-                        ? theme.accentPrimary
-                        : "rgba(255,255,255,0.62)",
-                  }}
-                >
-                  {isSpike
-                    ? "SPIKE PLANTED"
-                    : otWindow
-                      ? isBuy
-                        ? `OT ${otWindow.otSetNumber} • BUY`
-                        : `OVERTIME • R${inGame.roundNumber}`
-                      : isBuy
-                        ? `R${inGame.roundNumber} • BUY`
-                        : `ROUND ${inGame.roundNumber}`}
-                </span>
-
-                <span
-                  className={`font-numeral font-extrabold text-[32px] leading-none mt-1 tracking-wider ${
-                    isSpike ? "animate-pulse text-white" : "text-white"
-                  }`}
-                >
-                  {formattedRoundTime}
-                </span>
-
-                {isSpike && (
-                  <div className="absolute bottom-0 left-6 right-6 h-[3px] bg-black/40">
-                    <div
-                      className="h-full bg-white mx-auto transition-[width] duration-100 ease-linear"
-                      style={{ width: `${spikeProgress}%` }}
-                    />
-                  </div>
-                )}
               </div>
 
               {/* Rotated Diamond Series Score Pips — 100% solid opaque fill so colored wing line NEVER bleeds behind! */}
