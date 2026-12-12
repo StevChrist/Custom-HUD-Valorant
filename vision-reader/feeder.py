@@ -817,6 +817,129 @@ def parse_credits_string(text: str) -> int | None:
 
 
 # ==============================================================================
+# SCREEN 0: CUSTOM GAME LOBBY ROSTER PARSER (AUTO-FILL SETUP ROSTER + MAP!)
+# ==============================================================================
+def parse_custom_lobby_frame(
+    frame: np.ndarray,
+    ocr: RapidOCR,
+    templates: ValorantTemplateLibrary,
+    debug_out: pathlib.Path | None = None,
+) -> dict[str, Any] | None:
+    """
+    1ms OpenCV color-band gate + fast rec-only OCR (~300ms) for Valorant Custom Game Lobby:
+    - ATTACKERS column (left, red header): maps to L1..L5
+    - DEFENDERS column (center, teal header): maps to R1..R5
+    - Left panel MAP: auto-syncs selected map!
+    """
+    h, w = frame.shape[:2]
+    if h < 360 or w < 640:
+        return None
+    aspect = w / float(h)
+    if not (1.65 <= aspect <= 1.90):
+        return None
+
+    # 1. Fast 1ms OpenCV color gate on the 3 Custom Lobby column headers (y=0.228..0.266)
+    y_h1, y_h2 = int(0.228 * h), int(0.266 * h)
+    atk_bar = safe_crop(frame, int(0.170 * w), y_h1, int(0.355 * w), y_h2)
+    def_bar = safe_crop(frame, int(0.370 * w), y_h1, int(0.555 * w), y_h2)
+    obs_bar = safe_crop(frame, int(0.580 * w), y_h1, int(0.890 * w), y_h2)
+    if atk_bar.size == 0 or def_bar.size == 0 or obs_bar.size == 0:
+        return None
+
+    atk_rg = float(np.mean(atk_bar[:, :, 2].astype(np.float32) - atk_bar[:, :, 1].astype(np.float32)))
+    def_gr = float(np.mean(def_bar[:, :, 1].astype(np.float32) - def_bar[:, :, 2].astype(np.float32)))
+    obs_sat = float(np.mean(cv2.cvtColor(obs_bar, cv2.COLOR_BGR2HSV)[:, :, 1]))
+    if atk_rg < 35.0 or def_gr < 40.0 or obs_sat > 32.0:
+        return None
+
+    # 2. Confirm header text via fast rec-only (~70ms) with tight-crop around white header letters
+    atk_hdr = rec_cell_fast(ocr, atk_bar, target_h=34, tight=True).upper()
+    def_hdr = rec_cell_fast(ocr, def_bar, target_h=34, tight=True).upper()
+    has_atk = any(k in atk_hdr for k in ("ATTACK", "ATACK", "CKER", "TACK"))
+    has_def = any(k in def_hdr for k in ("DEFEND", "DEFD", "FEND", "END"))
+    if not (has_atk or has_def):
+        return None
+
+    # 3. Scan 5 ATTACKERS slots (L1..L5) & 5 DEFENDERS slots (R1..R5)
+    y_top = 0.270
+    rh = 0.0716
+    players_out: list[dict[str, Any]] = []
+    found_names: list[str] = []
+    left_cnt = 0
+    right_cnt = 0
+    canvas = frame.copy() if debug_out is not None else None
+
+    for prefix, x_card, x_nm0, x_nm1 in (
+        ("L", 0.166, 0.207, 0.318),
+        ("R", 0.366, 0.407, 0.518),
+    ):
+        for i in range(5):
+            pid = f"{prefix}{i + 1}"
+            cy0 = int((y_top + (i + 0.08) * rh) * h)
+            cy1 = int((y_top + (i + 0.92) * rh) * h)
+            card = safe_crop(frame, int(x_card * w), cy0, int((x_card + 0.038) * w), cy1)
+            if card.size == 0:
+                continue
+            c_std = float(card.std())
+            c_p95 = float(np.percentile(card, 95))
+            occupied = c_std > 22.0 and c_p95 > 110.0
+
+            if not occupied:
+                continue
+
+            ny0 = int((y_top + (i + 0.16) * rh) * h)
+            ny1 = int((y_top + (i + 0.54) * rh) * h)
+            raw_nm = rec_cell_fast(
+                ocr, safe_crop(frame, int(x_nm0 * w), ny0, int(x_nm1 * w), ny1), target_h=36, tight=True
+            )
+            # Strip trailing ping/ready artifacts if any
+            clean_nm = re.sub(r"\bREADY\b", "", raw_nm, flags=re.IGNORECASE).strip()
+            if len(clean_nm) >= 2:
+                players_out.append({"id": pid, "active": True, "name": clean_nm})
+                found_names.append(f"{pid}:{clean_nm}")
+                if prefix == "L":
+                    left_cnt += 1
+                else:
+                    right_cnt += 1
+                if canvas is not None:
+                    cv2.rectangle(canvas, (int(x_nm0 * w), ny0), (int(x_nm1 * w), ny1), (80, 255, 160), 2)
+                    cv2.putText(canvas, f"{pid}:{clean_nm}", (int(x_nm0 * w), max(14, ny0 - 3)), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (80, 255, 160), 1, cv2.LINE_AA)
+
+    # 4. Read selected MAP from left sidebar panel (e.g. "MAP: ASCENT")
+    map_crop = safe_crop(frame, int(0.022 * w), int(0.382 * h), int(0.142 * w), int(0.415 * h))
+    map_raw = rec_cell_fast(ocr, map_crop, target_h=32, tight=False)
+    map_id, map_name = templates.lookup_map_by_text(map_raw)
+
+    if debug_out is not None and canvas is not None:
+        cv2.imwrite(str(debug_out), canvas)
+        print(f"[vision-3in1] Custom Lobby debug preview saved -> {debug_out}")
+
+    if not players_out and not map_id:
+        return None
+
+    status_bits = [f"LOBBY {left_cnt}v{right_cnt}"]
+    if map_name:
+        status_bits.append(map_name)
+    if found_names:
+        status_bits.append(", ".join(found_names[:4]))
+
+    payload: dict[str, Any] = {
+        "source": "lobby-auto-vision",
+        "statusNote": " | ".join(status_bits),
+        "leftSide": "ATK",
+        "rightSide": "DEF",
+        "players": players_out,
+    }
+    if left_cnt > 0:
+        payload["leftActiveCount"] = left_cnt
+    if right_cnt > 0:
+        payload["rightActiveCount"] = right_cnt
+    if map_id:
+        payload["mapId"] = map_id
+    return payload
+
+
+# ==============================================================================
 # SCREEN 1: FULL-AUTO AGENT SELECT PARSER (OBSERVER MODE, MAX 60s TIMER)
 # ==============================================================================
 def parse_agent_select_frame(
@@ -2127,14 +2250,26 @@ def run_engine(args: argparse.Namespace) -> int:
     templates = ValorantTemplateLibrary(args.server, api_key=api_key)
     pick_endpoint = f"{args.server.rstrip('/')}/api/agent-pick/telemetry"
     ingame_endpoint = f"{args.server.rstrip('/')}/api/ingame/telemetry"
+    lobby_endpoint = f"{args.server.rstrip('/')}/api/lobby/telemetry"
 
-    # Test single image automatically against all 3 detectors!
+    # Test single image automatically against all 4 detectors!
     if args.image:
         img = cv2.imread(args.image)
         if img is None:
             print(f"[error] Could not read image: {args.image}", file=sys.stderr)
             return 1
         out_img = SCRIPT_DIR / "calibration-preview.png"
+
+        lobby_data = parse_custom_lobby_frame(img, ocr, templates, debug_out=out_img)
+        if lobby_data:
+            print("[vision-3in1] Detected Screen: CUSTOM GAME LOBBY")
+            print(json.dumps(lobby_data, indent=2))
+            if args.push:
+                res = requests.post(
+                    lobby_endpoint, json=lobby_data, headers=auth_headers, timeout=3
+                )
+                print(f"[vision-3in1] Pushed -> {lobby_endpoint} (HTTP {res.status_code})")
+            return 0
 
         pick_data = parse_agent_select_frame(img, ocr, templates, debug_out=out_img)
         if pick_data:
@@ -2210,6 +2345,7 @@ def run_engine(args: argparse.Namespace) -> int:
         session.headers.update(auth_headers)
     last_pick_json = ""
     pending_pick_sig = ""
+    last_lobby_json = ""
     last_tab_json = ""
     pending_tab_sig = ""
     last_clock_val: tuple[str | None, int | None] = (None, None)
@@ -2385,48 +2521,62 @@ def run_engine(args: argparse.Namespace) -> int:
                             except requests.RequestException:
                                 pass
                     elif (now - last_pick_check_at) >= 1.5:
-                        # 4. Agent Select check ONLY when not in-game (fast 2-crop rec-only gate ~70ms!)
+                        # 4. Custom Lobby Roster & Agent Select check ONLY when not in-game (~70ms fast gate!)
                         last_pick_check_at = now
-                        h, w = frame.shape[:2]
-                        hdr_l = rec_cell_fast(ocr, safe_crop(frame, int(0.24 * w), int(0.02 * h), int(0.42 * w), int(0.09 * h)), target_h=36, tight=False).upper()
-                        hdr_r = rec_cell_fast(ocr, safe_crop(frame, int(0.58 * w), int(0.02 * h), int(0.76 * w), int(0.09 * h)), target_h=36, tight=False).upper()
-                        hdr_both = f"{hdr_l} {hdr_r}"
-                        if "DEFEND" in hdr_both and "ATTACK" in hdr_both:
-                            pick_data = parse_agent_select_frame(frame, ocr, templates)
-                            if pick_data:
-                                pick_data["source"] = f"pick-{args.mode}"
-                                pick_sig = json.dumps(
-                                    [
-                                        (p["id"], p.get("agentId"), p.get("pickStatus"))
-                                        for p in pick_data.get("players", [])
-                                    ],
-                                    sort_keys=True,
-                                )
-                                pick_confirmed = (not last_pick_json) or (pick_sig == pending_pick_sig)
-                                pending_pick_sig = pick_sig
-                                ser = json.dumps(pick_data, sort_keys=True)
-                                if pick_confirmed and (ser != last_pick_json or (now - last_sent_at) >= 1.5):
-                                    try:
-                                        r = session.post(pick_endpoint, json=pick_data, timeout=2.0)
-                                        if r.ok:
-                                            last_pick_json = ser
-                                            last_sent_at = now
-                                            print(f"[PICK] {pick_data['statusNote']}")
-                                    except requests.RequestException:
-                                        pass
-                        elif (now - last_sent_at) >= 5.0:
-                            try:
-                                session.post(
-                                    ingame_endpoint,
-                                    json={
-                                        "source": f"auto-{args.mode}",
-                                        "statusNote": "3-in-1 Ready (Pick / Buy Clock / TAB)",
-                                    },
-                                    timeout=1.5,
-                                )
-                                last_sent_at = now
-                            except requests.RequestException:
-                                pass
+                        lobby_data = parse_custom_lobby_frame(frame, ocr, templates)
+                        if lobby_data:
+                            lobby_data["source"] = f"lobby-{args.mode}"
+                            ser = json.dumps(lobby_data, sort_keys=True)
+                            if ser != last_lobby_json or (now - last_sent_at) >= 3.0:
+                                try:
+                                    r = session.post(lobby_endpoint, json=lobby_data, timeout=2.0)
+                                    if r.ok:
+                                        last_lobby_json = ser
+                                        last_sent_at = now
+                                        print(f"[LOBBY] {lobby_data['statusNote']} ({(time.perf_counter()-t0)*1000:.0f}ms)")
+                                except requests.RequestException:
+                                    pass
+                        else:
+                            h, w = frame.shape[:2]
+                            hdr_l = rec_cell_fast(ocr, safe_crop(frame, int(0.24 * w), int(0.02 * h), int(0.42 * w), int(0.09 * h)), target_h=36, tight=False).upper()
+                            hdr_r = rec_cell_fast(ocr, safe_crop(frame, int(0.58 * w), int(0.02 * h), int(0.76 * w), int(0.09 * h)), target_h=36, tight=False).upper()
+                            hdr_both = f"{hdr_l} {hdr_r}"
+                            if "DEFEND" in hdr_both and "ATTACK" in hdr_both:
+                                pick_data = parse_agent_select_frame(frame, ocr, templates)
+                                if pick_data:
+                                    pick_data["source"] = f"pick-{args.mode}"
+                                    pick_sig = json.dumps(
+                                        [
+                                            (p["id"], p.get("agentId"), p.get("pickStatus"))
+                                            for p in pick_data.get("players", [])
+                                        ],
+                                        sort_keys=True,
+                                    )
+                                    pick_confirmed = (not last_pick_json) or (pick_sig == pending_pick_sig)
+                                    pending_pick_sig = pick_sig
+                                    ser = json.dumps(pick_data, sort_keys=True)
+                                    if pick_confirmed and (ser != last_pick_json or (now - last_sent_at) >= 1.5):
+                                        try:
+                                            r = session.post(pick_endpoint, json=pick_data, timeout=2.0)
+                                            if r.ok:
+                                                last_pick_json = ser
+                                                last_sent_at = now
+                                                print(f"[PICK] {pick_data['statusNote']}")
+                                        except requests.RequestException:
+                                            pass
+                            elif (now - last_sent_at) >= 5.0:
+                                try:
+                                    session.post(
+                                        ingame_endpoint,
+                                        json={
+                                            "source": f"auto-{args.mode}",
+                                            "statusNote": "4-in-1 Ready (Lobby / Pick / Buy Clock / TAB)",
+                                        },
+                                        timeout=1.5,
+                                    )
+                                    last_sent_at = now
+                                except requests.RequestException:
+                                    pass
 
             elapsed = time.perf_counter() - t0
             sleep_for = frame_interval - elapsed

@@ -92,7 +92,8 @@ export async function proxy(request: NextRequest) {
   const isTelemetryApi =
     method === "POST" &&
     (pathname === "/api/agent-pick/telemetry" ||
-      pathname === "/api/ingame/telemetry");
+      pathname === "/api/ingame/telemetry" ||
+      pathname === "/api/lobby/telemetry");
 
   if (isTelemetryApi) {
     if (isAdmin || hasValidKey) {
